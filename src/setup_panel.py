@@ -7,12 +7,18 @@ redraws the panel in place. A server with no scores channel yet skips the panel
 and is handed the Basics form directly, since nothing else it could set would
 post anywhere until that is filled in.
 
+Games is the one section with pages instead of a form: every game, most-played
+first, each with a Settings button opening that game's own form (counted, the
+rotation, /play, reactions, link previews), and buttons opening forms that
+change one pair of those settings across every game at once.
+
 Why a panel of forms rather than one form: Discord caps a form (a modal) at
 five fields, won't open one form from another, and there are thirty-odd
 settings. Each form is built straight off store.CONFIG_FIELDS -- a field's
 `section` puts it on a form, and its type, bounds and choices pick the input --
 and read back through the same declarations, so a setting cannot exist on one
-side only. check_limits() holds the forms and the panel inside Discord's caps.
+side only. check_limits() holds the forms, the pages and the panel inside
+Discord's caps.
 
 Nothing here does I/O: it builds payloads and turns a submission into config
 updates. interaction_lambda does the rest (the channel checks, the write, the
@@ -25,15 +31,20 @@ from zoneinfo import ZoneInfo
 import commentary
 import store
 from game_parser import (CHAMPION_EMOJI, GAME_SPECS, NO_SHOW_SCORE, POOP_MEDAL, SCORING_OFF,
-                         SCORING_PLACEMENT, spec_enabled)
-from scoreboard import MAX_ENABLED_GAMES, MAX_SELECT_OPTIONS, TEXT_CHANNEL_TYPES, reference_date
+                         SCORING_PLACEMENT, game_sort_key, shown_streak)
+from scoreboard import MAX_PLAY_GAMES, MAX_SELECT_OPTIONS, TEXT_CHANNEL_TYPES, reference_date
 
 # Every custom_id /setup puts on a control starts with this, the menus older
 # deploys drew included, so a stale one still reaches the handler.
 CUSTOM_ID_PREFIX = 'setup_'
-EDIT_PREFIX = 'setup_edit:'   # + section key: a panel's Edit button
-FORM_PREFIX = 'setup_form:'   # + section key: the form that button opens
+EDIT_PREFIX = 'setup_edit:'   # + form key: an Edit button, on the panel or a game page
+FORM_PREFIX = 'setup_form:'   # + form key: the form that button opens
+PAGE_PREFIX = 'setup_page:'   # + page number: a game page, or PANEL: the panel
+PANEL = 'panel'
+GAME_PREFIX = 'setup_game:'   # + game key: a game's Settings button
+GAME_FORM_PREFIX = 'setup_game_form:'   # + game key: the form that button opens
 TOGGLES = 'toggles'           # custom_id of the checkbox group holding a form's on/off fields
+ROTATION_CHOICE = 'rotation'  # custom_id of a game form's rotation choice
 
 FIELDS = {f.name: f for f in store.CONFIG_FIELDS}
 
@@ -45,6 +56,7 @@ MAX_HINT = 100           # its description, and an option's label or description
 MAX_GROUP_OPTIONS = 10   # options in a checkbox or radio group
 MAX_COMPONENTS = 40      # components in a message, nested ones included
 MAX_TEXT = 4000          # characters across a message's text displays
+GAMES_PER_PAGE = 10      # a game page's games: 3 components each, under MAX_COMPONENTS
 
 
 class Invalid(ValueError):
@@ -63,9 +75,9 @@ def _sentence(text):
 
 @dataclass(frozen=True)
 class Catalog:
-    """A setting that is a set of picks from a list declared in code -- the
-    games tracked, the games always in the rotation, the commentary kinds --
-    stored as overrides of each entry's coded default.
+    """A setting that is a set of picks from a list declared in code -- a
+    per-game setting across every game, the commentary kinds -- stored as
+    overrides of each entry's coded default.
 
         entries  () -> the entries, in menu order; each has a `key`
         option   entry -> its menu option, minus the tick
@@ -99,15 +111,14 @@ def _game_option(spec):
 
 
 CATALOGS = {
-    # /play is one button per enabled game, five to a row under the Random
-    # row, so the cap is what fits there (scoreboard.MAX_ENABLED_GAMES).
-    'game_overrides': Catalog(entries=_games_by_title, option=_game_option,
-                              enabled=spec_enabled, cap=MAX_ENABLED_GAMES),
-    # The same list, ticked for the rotation rather than for tracking.
-    # Uncapped: more of them than seats makes the rotation exactly them, which
-    # the Rotation summary says.
-    'rotation_fixed': Catalog(entries=_games_by_title, option=_game_option,
-                              enabled=lambda s, fixed: fixed.get(s.key, False)),
+    # Each per-game setting, ticked across every game. /play is one button per
+    # game it lists, so On /play is capped at what one /play holds
+    # (scoreboard.MAX_PLAY_GAMES); the rest are uncapped -- more games always in
+    # the rotation than seats makes the rotation exactly them, which the
+    # Rotation summary says.
+    **{f.name: Catalog(entries=_games_by_title, option=_game_option, enabled=f.chosen,
+                       cap=MAX_PLAY_GAMES if f.name == store.PLAY else None)
+       for f in store.GAME_FIELDS.values()},
     'commentary_overrides': Catalog(
         entries=lambda: commentary.TRIGGERS,
         option=lambda t: {'label': t.label, 'value': t.key, 'description': t.describe[:MAX_HINT]},
@@ -164,24 +175,41 @@ def _summarize_basics(cfg):
     return lines
 
 
+def _how_many(keys, out_of):
+    """'all 27', or '20 of 27'."""
+    return f'all {len(out_of)}' if len(keys) == len(out_of) else f'{len(keys)} of {len(out_of)}'
+
+
+def _games_counts(cfg):
+    """The Games summary's first line: what is counted, what can score, and
+    what /play lists."""
+    counted = store.counted_games(cfg)
+    if not counted:
+        return '⚠️ Counting no games, so the board stays empty until some are counted.'
+    if cfg['rotation_enabled']:
+        fixed = store.fixed_games(cfg)
+        always = f' ({len(fixed)} always in)' if fixed else ''
+        scoring = f'{len(store.rotation_pool(cfg))} in the rotation{always}'
+    else:
+        scoring = 'every one scores (the rotation is off)'
+    return (f'Counting {_how_many(counted, GAME_SPECS)} · {scoring} · '
+            f'{len(store.games_with(cfg, store.PLAY))} on /play')
+
+
 def _summarize_games(cfg):
-    enabled = [s for s in GAME_SPECS if spec_enabled(s, cfg['game_overrides'])]
-    off = [s for s in GAME_SPECS if s not in enabled]
-    lines = [f'Tracking {len(enabled)}: {_game_list(enabled)}' if enabled
-             else '⚠️ Tracking no games, so the board stays empty until some are ticked.']
-    fixed = set(store.fixed_games(cfg))
-    if fixed:
-        idle = '' if cfg['rotation_enabled'] else ' (unused while the rotation is off)'
-        seated = [s for s in enabled if s.key in fixed]
-        lines.append(f'Always in the rotation: {_game_list(seated)}{idle}')
-    # Kept rather than refused at the save, so switching the game back on puts
-    # it straight back in the rotation -- but said, since it does nothing now.
-    untracked = [s for s in off if cfg['rotation_fixed'].get(s.key)]
-    if untracked:
-        lines.append('⚠️ Always in the rotation but not tracked, so never scored: '
-                     f'{_game_list(untracked)}')
-    if off:
-        lines.append(f'-# Off: {_game_list(off)}')
+    counted = store.counted_games(cfg)
+    lines = [_games_counts(cfg)]
+    if counted:
+        reacting = _how_many(store.games_with(cfg, store.REACTIONS), counted)
+        reactions = (f'reactions on for {reacting}' if cfg['reactions_enabled']
+                     else 'reactions off under Basics')
+        stripped = _how_many(store.games_with(cfg, store.STRIP_PREVIEWS), counted)
+        # Both happen on the sticky's pass, so without it they are settings only.
+        idle = '' if cfg['sticky_enabled'] else ' (both wait for the sticky, off under Basics)'
+        lines.append(f'-# {_sentence(reactions)} · link previews stripped for {stripped}{idle}')
+    uncounted = [s for s in GAME_SPECS if s.key not in set(counted)]
+    if uncounted:
+        lines.append(f'-# Not counted: {_game_list(uncounted)}')
     return lines
 
 
@@ -213,18 +241,25 @@ def _summarize_board(cfg):
 
 def _summarize_rotation(cfg):
     if not cfg['rotation_enabled']:
-        return [_off_in_basics('every tracked game scores, every day')]
+        return [_off_in_basics('every counted game scores, every day')]
     by_key = {s.key: s for s in GAME_SPECS}
     seats = cfg['rotation_count']
+    pool = store.rotation_pool(cfg)
     fixed = [by_key[k] for k in store.fixed_games(cfg)]
+    if not pool:
+        return ['⚠️ No games in the rotation, so nothing scores: put some in under Games.']
+    # Every seat taken before the draw, or a rotation no bigger than its seats:
+    # either way nothing is drawn, the mode and the thresholds are never
+    # consulted, and the summary doesn't name them.
     if len(fixed) >= seats:
-        # Every seat is taken before the draw, so the mode and the thresholds
-        # are never consulted, and the summary doesn't name them.
         over = f' (more than the {seats} seats)' if len(fixed) > seats else ''
         shape = (f"{_amount(FIELDS['rotation_count'], len(fixed))} a day, all of them "
                  f"always in{over}, so nothing is drawn")
+    elif len(pool) <= seats:
+        shape = (f"All {len(pool)} in the rotation score every day ({seats} seats), "
+                 "so nothing is drawn")
     else:
-        shape = (f"{_amount(FIELDS['rotation_count'], seats)} a day, "
+        shape = (f"{_amount(FIELDS['rotation_count'], seats)} a day from {len(pool)}, "
                  f"{_chosen('rotation_mode', cfg).lower()} draw")
         # The thresholds are swap rules, so a random draw isn't told two
         # numbers that are never consulted.
@@ -233,7 +268,7 @@ def _summarize_rotation(cfg):
                       f"won at {cfg['rotation_promote_players']}+)")
     lines = [shape + (' · announced' if cfg['rotation_announce'] else ' · drawn silently')]
     if fixed:
-        lines.append(f'-# Always in (ticked under Games): {_game_list(fixed)}')
+        lines.append(f'-# Always in (set under Games): {_game_list(fixed)}')
     tz = ZoneInfo(cfg['timezone'])
     today = store.day_str(reference_date(datetime.now(tz), tz, cfg['hours_after_midnight']))
     todays = [by_key[k] for k in store.current_rotation(cfg, today) or () if k in by_key]
@@ -261,13 +296,9 @@ def _summarize_sticky(cfg):
         state = f"On, with {' and '.join(shows)}"
     else:
         state = _off_in_basics('none of the below happens')
-    reactions = 'off'
-    if cfg['reactions_enabled']:
-        reactions = 'on, rotation games only' if cfg['reactions_rotation_only'] else 'on'
     return [state,
-            f"Link previews {'stripped' if cfg['suppress_embeds'] else 'kept'} · "
-            f"Wordle recap {'deleted' if cfg['delete_wordle_recap'] else 'kept'} · "
-            f"reactions {reactions}"]
+            f"Wordle recap {'deleted' if cfg['delete_wordle_recap'] else 'kept'} · reactions "
+            "and link stripping run here too (set per game under Games)"]
 
 
 def _summarize_commentary(cfg):
@@ -306,6 +337,7 @@ class Section:
         toggles       the label over the form's on/off fields, if it has any
         toggles_hint  the line under that label
         form_title    the form's title, where it differs from `title`
+        pages         the section opens the game pages rather than a form
     """
     key: str
     title: str
@@ -314,6 +346,7 @@ class Section:
     toggles: str = 'Options'
     toggles_hint: str = None
     form_title: str = None
+    pages: bool = False
 
 
 BASICS = 'basics'
@@ -327,14 +360,25 @@ SECTIONS = (
     Section(BASICS, 'Basics', '\U0001F4CD', _summarize_basics, toggles='Features',
             toggles_hint="Each one's settings are on the panel that opens after you submit.",
             form_title='Set up the scoreboard'),
-    Section('games', 'Games', '\U0001F3AE', _summarize_games),
+    Section('games', 'Games', '\U0001F3AE', _summarize_games, pages=True),
     Section('schedule', 'Schedule', '\U0001F550', _summarize_schedule),
     Section('board', 'Board', '\U0001F3C6', _summarize_board),
     Section('rotation', 'Rotation', '\U0001F504', _summarize_rotation),
     Section('sticky', 'Sticky', '\U0001F4CC', _summarize_sticky),
     Section('commentary', 'Commentary', '\U0001F4AC', _summarize_commentary),
 )
-SECTIONS_BY_KEY = {s.key: s for s in SECTIONS}
+# The forms a game page opens to change a pair of per-game settings across every
+# game at once. The pages carry their buttons, so the panel doesn't list them.
+GAME_FORMS = (
+    Section('games_play', 'Counted & /play', '\U0001F3AE', None,
+            form_title='Counted and on /play'),
+    Section('games_rotation', 'Rotation', '\U0001F504', None, form_title='The rotation'),
+    Section('games_reactions', 'Reactions & previews', '\u2728', None,
+            form_title='Reactions and link previews'),
+)
+GAME_FORM_KEYS = frozenset(f.key for f in GAME_FORMS)
+# Every section with a form of its own, by key.
+FORMS = {s.key: s for s in SECTIONS + GAME_FORMS if not s.pages}
 
 
 def go_live_hint(cfg):
@@ -356,23 +400,189 @@ def panel(cfg, status=()):
     children = [{'type': 10, 'content': '\n'.join(head)},     # text display
                 {'type': 14, 'divider': True, 'spacing': 1}]  # separator
     for s in SECTIONS:
+        button = ({'label': 'Open', 'custom_id': f'{PAGE_PREFIX}1'} if s.pages
+                  else {'label': 'Edit', 'custom_id': EDIT_PREFIX + s.key})
         children.append({
             'type': 9,   # section: text with a button beside it
             'components': [{'type': 10, 'content': '\n'.join(
                 [f'**{s.emoji} {s.title}**', *s.summary(cfg)])}],
-            'accessory': {'type': 2, 'style': 1 if hint and s.key == BASICS else 2,
-                          'label': 'Edit', 'custom_id': EDIT_PREFIX + s.key},
+            'accessory': {'type': 2, 'style': 1 if hint and s.key == BASICS else 2, **button},
         })
     return [{'type': 17, 'components': children}]   # container
 
 
 def section_for(custom_id):
-    """The section an Edit button or a submitted form belongs to, or None for
-    a control this deploy didn't draw."""
+    """The form an Edit button or a submitted form belongs to, or None for a
+    control this deploy didn't draw."""
     for prefix in (EDIT_PREFIX, FORM_PREFIX):
-        if custom_id.startswith(prefix) and custom_id[len(prefix):] in SECTIONS_BY_KEY:
+        if custom_id.startswith(prefix) and custom_id[len(prefix):] in FORMS:
             return custom_id[len(prefix):]
     return None
+
+
+def page_for(custom_id):
+    """What a page button shows: a page number, PANEL, or None for a control
+    this deploy didn't draw."""
+    if not custom_id.startswith(PAGE_PREFIX):
+        return None
+    page = custom_id[len(PAGE_PREFIX):]
+    if page == PANEL:
+        return PANEL
+    return int(page) if page.isdigit() else None
+
+
+def game_for(custom_id):
+    """The game a Settings button or a submitted game form belongs to, or None
+    for a game this deploy doesn't have."""
+    for prefix in (GAME_PREFIX, GAME_FORM_PREFIX):
+        if custom_id.startswith(prefix):
+            return next((s for s in GAME_SPECS if s.key == custom_id[len(prefix):]), None)
+    return None
+
+
+# --- The game pages -------------------------------------------------------------
+
+def ranked(standing):
+    """Every game, most-played first -- the order its parse tries them in
+    (scoreboard.by_participation) -- from that gather_streaks bundle; None
+    orders them by title."""
+    return sorted(GAME_SPECS, key=lambda s: game_sort_key(s, {}, standing))
+
+
+def _paged(specs):
+    """`specs` shared evenly over as few pages as hold GAMES_PER_PAGE each:
+    27 games make three pages of nine, not two of ten and one of seven."""
+    n = len(specs)
+    count = max(1, -(-n // GAMES_PER_PAGE))
+    return [specs[n * i // count:n * (i + 1) // count] for i in range(count)]
+
+
+def page_of(key, standing):
+    """The game page a game is on."""
+    for number, page in enumerate(_paged(ranked(standing)), 1):
+        if any(s.key == key for s in page):
+            return number
+    return 1
+
+
+# Where a game can stand in the rotation, in the order it moves up through them:
+# (value, label, describe) triples, like every other fixed choice in /setup.
+ROTATION_CHOICES = (
+    ('out', 'Out of the rotation', 'Counted and shown, never worth points'),
+    ('in', 'In the rotation', "Can be drawn as one of the day's games"),
+    ('always', 'Always in the rotation', 'Takes one of the daily seats every day'),
+)
+ROTATION_LABELS = {value: label for value, label, _ in ROTATION_CHOICES}
+
+
+def _rotation_choice(cfg, spec):
+    """Where a game stands in the rotation: 'out', 'in' or 'always'. Always in
+    puts a game in the rotation whatever its own setting says."""
+    if store.game_on(cfg, store.FIXED, spec):
+        return 'always'
+    return 'in' if store.game_on(cfg, store.ROTATION, spec) else 'out'
+
+
+def _game_state(cfg, spec):
+    """A game's settings, as its line on the game page says them: what differs
+    from on, and where it stands in the rotation while there is one."""
+    if not store.game_on(cfg, store.COUNTED, spec):
+        return 'Not counted'
+    parts = [ROTATION_LABELS[_rotation_choice(cfg, spec)]] if cfg['rotation_enabled'] else []
+    parts.append('on /play' if store.game_on(cfg, store.PLAY, spec) else 'not on /play')
+    if cfg['reactions_enabled'] and not store.game_on(cfg, store.REACTIONS, spec):
+        parts.append('no reactions')
+    if not store.game_on(cfg, store.STRIP_PREVIEWS, spec):
+        parts.append('previews kept')
+    return _sentence(' · '.join(parts))
+
+
+def _game_line(cfg, spec, standing):
+    """A game's line on its page: its name, with the server streak and the
+    players this month while it has them, over its settings."""
+    bundle = standing or {}
+    streak = shown_streak(bundle.get('games', {}).get(spec.key, 0))
+    fire = f' \U0001F525{streak}' if streak else ''
+    n = bundle.get('players_30d', {}).get(spec.key, 0)
+    month = f" · {n} player{'' if n == 1 else 's'} this month" if n else ''
+    return f'{spec.emoji} **{spec.title}**{fire}{month}\n-# {_game_state(cfg, spec)}'
+
+
+def games_page(cfg, standing, number, status=()):
+    """One game page's Components V2 body: the Games counts, then each of its
+    games with a Settings button, then the page buttons and the buttons that
+    open the forms changing a pair of settings across every game. standing is
+    the server's gather_streaks bundle, which orders the games and gives each
+    line its streak and players; None orders them by title."""
+    pages = _paged(ranked(standing))
+    number = min(max(number, 1), len(pages))
+    head = [f'### \U0001F3AE Games · page {number} of {len(pages)}', *status, _games_counts(cfg),
+            '-# Most-played first. **Settings** changes one game; the buttons at the bottom '
+            'change several at once.']
+    children = [{'type': 10, 'content': '\n'.join(head)}]
+    for spec in pages[number - 1]:
+        children.append({
+            'type': 9,
+            'components': [{'type': 10, 'content': _game_line(cfg, spec, standing)}],
+            'accessory': {'type': 2, 'style': 2, 'label': 'Settings',
+                          'custom_id': GAME_PREFIX + spec.key},
+        })
+    children.append({'type': 1, 'components': [   # action row
+        {'type': 2, 'style': 2, 'label': '\u25C0 Previous',
+         'custom_id': f'{PAGE_PREFIX}{number - 1}', 'disabled': number == 1},
+        {'type': 2, 'style': 2, 'label': 'Next \u25B6',
+         'custom_id': f'{PAGE_PREFIX}{number + 1}', 'disabled': number == len(pages)},
+        {'type': 2, 'style': 2, 'label': '\u2699\uFE0F Back to setup',
+         'custom_id': PAGE_PREFIX + PANEL},
+    ]})
+    children.append({'type': 1, 'components': [
+        {'type': 2, 'style': 2, 'label': f'\u270F\uFE0F {f.title}',
+         'custom_id': EDIT_PREFIX + f.key} for f in GAME_FORMS]})
+    return [{'type': 17, 'components': children}]   # container
+
+
+# --- A game's own form ------------------------------------------------------------
+
+# The checkboxes under the rotation choice: a game's on/off settings, labelled as
+# their fields are.
+GAME_TOGGLES = (store.COUNTED, store.PLAY, store.REACTIONS, store.STRIP_PREVIEWS)
+
+
+def game_form(spec, cfg):
+    """MODAL: one game's settings, as they stand -- where it is in the
+    rotation, then its on/off settings."""
+    current = _rotation_choice(cfg, spec)
+    hint = ('Which days it can score' if cfg['rotation_enabled'] else
+            'Unused while the rotation is off under Basics: every counted game scores')
+    rotation = _label('Rotation', hint, {
+        'type': 21, 'custom_id': ROTATION_CHOICE, 'required': True,   # radio group
+        'options': [{'value': value, 'label': label, 'description': describe,
+                     'default': value == current} for value, label, describe in ROTATION_CHOICES]})
+    toggles = _label('This game', None, {
+        'type': 22, 'custom_id': TOGGLES, 'required': False,   # checkbox group
+        'min_values': 0, 'max_values': len(GAME_TOGGLES),
+        'options': [{'value': name, 'label': FIELDS[name].label,
+                     'description': FIELDS[name].describe,
+                     'default': store.game_on(cfg, name, spec)} for name in GAME_TOGGLES]})
+    return {'type': 9, 'data': {'custom_id': GAME_FORM_PREFIX + spec.key,
+                                'title': f'{spec.emoji} {spec.title}',
+                                'components': [rotation, toggles]}}
+
+
+def read_game_form(spec, values, cfg):
+    """A submitted game form -> the config updates: each per-game setting it
+    changed, as its map with this game's choice recorded. A setting submitted
+    as it stood stays as it was -- a default it followed keeps following it."""
+    wanted = {}
+    ticked = values.get(TOGGLES)
+    if ticked is not None:
+        wanted.update({name: name in ticked for name in GAME_TOGGLES})
+    choice = values.get(ROTATION_CHOICE)
+    if choice in ROTATION_LABELS:
+        wanted[store.ROTATION] = choice != 'out'
+        wanted[store.FIXED] = choice == 'always'
+    return {name: {**cfg[name], spec.key: on} for name, on in wanted.items()
+            if on != store.game_on(cfg, name, spec)}
 
 
 # --- The forms ------------------------------------------------------------------
@@ -492,7 +702,7 @@ def form_fields(key, cfg):
     """The section's form, field by field in declaration order. The on/off
     fields share one checkbox group, placed where the first of them is
     declared."""
-    section = SECTIONS_BY_KEY[key]
+    section = FORMS[key]
     fields = store.section_fields(key)
     switches = [f for f in fields if f.coerce is bool]
     components = []
@@ -507,7 +717,7 @@ def form_fields(key, cfg):
 def form(key, cfg):
     """MODAL (interaction response type 9): the section's form, filled in
     with what the server has now."""
-    section = SECTIONS_BY_KEY[key]
+    section = FORMS[key]
     return {'type': 9, 'data': {'custom_id': FORM_PREFIX + key,
                                 'title': section.form_title or section.title,
                                 'components': form_fields(key, cfg)}}
@@ -608,12 +818,19 @@ def read_form(key, values, cfg):
 
 
 # The settings that only act on the sticky's pass over each new result.
-_STICKY_PASS = ('suppress_embeds', 'delete_wordle_recap', 'reactions_enabled')
+_STICKY_PASS = ('delete_wordle_recap', 'reactions_enabled', store.REACTIONS,
+                store.STRIP_PREVIEWS)
+
+
+def _sticky_work(cfg):
+    """Whether anything that happens on the sticky's pass is switched on."""
+    return bool(cfg['delete_wordle_recap'] or store.games_with(cfg, store.STRIP_PREVIEWS)
+                or (cfg['reactions_enabled'] and store.games_with(cfg, store.REACTIONS)))
 
 
 def status_lines(cfg, updates, problems):
-    """What the panel says over its sections after a save: what was refused,
-    then what saved, with anything about it the summaries can't show."""
+    """What the panel or a game page says over the rest after a save: what was
+    refused, then what saved, with anything about it the summaries can't show."""
     lines = [f'⚠️ {p}' for p in problems]
     if not updates:
         return lines or ['Nothing changed.']
@@ -626,18 +843,21 @@ def status_lines(cfg, updates, problems):
         notes.append('The first draw is announced with the next daily board.'
                      if after['rotation_announce'] else
                      "Today's games are drawn silently, with no announcement post.")
-    if 'rotation_fixed' in updates and after['rotation_enabled']:
-        notes.append('Games always in the rotation take or give up their seats at the next '
-                     f"draw, when the day starts at {after['hours_after_midnight']:02d}:00; "
-                     "today's games stand.")
+    if updates.keys() & {store.ROTATION, store.FIXED} and after['rotation_enabled']:
+        notes.append('Games join or leave the rotation, and take or give up a seat always in '
+                     f"it, at the next draw, when the day starts at "
+                     f"{after['hours_after_midnight']:02d}:00; today's games stand.")
     if updates.get('daily_enabled') is False:
         notes.append('No daily posts while the board is off, and the sticky drops its '
                      'Yesterday link.')
     if updates.get('reactions_enabled'):
         notes.append('Reactions need **Add Reactions** in the scores channel. Most servers '
                      "give it to everyone; where yours doesn't, grant it to the bot's role.")
+    if store.REACTIONS in updates and not after['reactions_enabled']:
+        notes.append('Reactions are off under Basics, so no game gets them until they are '
+                     'switched on there.')
     if (not after['sticky_enabled'] and updates.keys() & {'sticky_enabled', *_STICKY_PASS}
-            and any(after[k] for k in _STICKY_PASS)):
+            and _sticky_work(after)):
         notes.append('Link stripping, the recap cleanup and reactions all happen on the '
                      "sticky's pass, so they wait until the sticky is back on.")
     saved = '✅ Saved everything else.' if problems else '✅ Saved.'
@@ -656,36 +876,57 @@ def _walk(components):
             yield c['accessory']
 
 
-def check_limits(cfg=None):
-    """Every form and the panel against Discord's caps, built from `cfg`
-    (default: a fresh server's). Discord refuses a payload over them whole --
-    an admin clicking Edit gets "interaction failed" -- so register_commands
-    runs this before registering anything. Returns the problems found."""
-    cfg = cfg or store.default_config()
-    problems = [f'{f.name}: section {f.section!r} has no Section' for f in store.CONFIG_FIELDS
-                if f.section and f.section not in SECTIONS_BY_KEY]
-    for s in SECTIONS:
-        if len(s.form_title or s.title) > MAX_TITLE:
-            problems.append(f'{s.key}: form title over {MAX_TITLE} chars')
-        fields = form_fields(s.key, cfg)
-        if not 1 <= len(fields) <= MAX_FORM_FIELDS:
-            problems.append(f'{s.key}: {len(fields)} form fields, Discord takes '
-                            f'1-{MAX_FORM_FIELDS}')
-        for label in fields:
-            name, inner = label['label'], label['component']
-            if len(name) > MAX_LABEL or len(label.get('description', '')) > MAX_HINT:
-                problems.append(f'{s.key}: {name!r} has a label or hint over the cap')
-            options = inner.get('options', ())
-            if inner['type'] in (21, 22) and len(options) > MAX_GROUP_OPTIONS:
-                problems.append(f'{s.key}: {name!r} has {len(options)} options, Discord '
-                                f'takes {MAX_GROUP_OPTIONS}')
-            if any(len(o['label']) > MAX_HINT or len(o.get('description', '')) > MAX_HINT
-                   for o in options):
-                problems.append(f'{s.key}: {name!r} has an option over {MAX_HINT} chars')
-    # With a long stand-in for the status lines a save puts over the sections.
-    shown = list(_walk(panel(cfg, ['x' * 300])))
+def _form_problems(name, title, fields):
+    """One form against Discord's caps: its title, how many fields it has, and
+    each field's label, hint and options."""
+    problems = []
+    if len(title) > MAX_TITLE:
+        problems.append(f'{name}: form title over {MAX_TITLE} chars')
+    if not 1 <= len(fields) <= MAX_FORM_FIELDS:
+        problems.append(f'{name}: {len(fields)} form fields, Discord takes 1-{MAX_FORM_FIELDS}')
+    for label in fields:
+        text, inner = label['label'], label['component']
+        if len(text) > MAX_LABEL or len(label.get('description', '')) > MAX_HINT:
+            problems.append(f'{name}: {text!r} has a label or hint over the cap')
+        options = inner.get('options', ())
+        if inner['type'] in (21, 22) and len(options) > MAX_GROUP_OPTIONS:
+            problems.append(f'{name}: {text!r} has {len(options)} options, Discord '
+                            f'takes {MAX_GROUP_OPTIONS}')
+        if any(len(o['label']) > MAX_HINT or len(o.get('description', '')) > MAX_HINT
+               for o in options):
+            problems.append(f'{name}: {text!r} has an option over {MAX_HINT} chars')
+    return problems
+
+
+def _message_problems(name, components):
+    """One Components V2 message against Discord's caps on its size."""
+    shown = list(_walk(components))
+    problems = []
     if len(shown) > MAX_COMPONENTS:
-        problems.append(f'panel: {len(shown)} components, Discord takes {MAX_COMPONENTS}')
+        problems.append(f'{name}: {len(shown)} components, Discord takes {MAX_COMPONENTS}')
     if sum(len(c.get('content', '')) for c in shown) > MAX_TEXT:
-        problems.append(f'panel: text over {MAX_TEXT} chars')
+        problems.append(f'{name}: text over {MAX_TEXT} chars')
+    return problems
+
+
+def check_limits(cfg=None):
+    """Every form, game page and the panel against Discord's caps, built from
+    `cfg` (default: a fresh server's). Discord refuses a payload over them
+    whole -- an admin clicking Edit gets "interaction failed" -- so
+    register_commands runs this before registering anything. Returns the
+    problems found."""
+    cfg = cfg or store.default_config()
+    problems = [f'{f.name}: section {f.section!r} has no form' for f in store.CONFIG_FIELDS
+                if f.section and f.section not in FORMS]
+    for s in FORMS.values():
+        problems += _form_problems(s.key, s.form_title or s.title, form_fields(s.key, cfg))
+    for spec in GAME_SPECS:
+        data = game_form(spec, cfg)['data']
+        problems += _form_problems(spec.key, data['title'], data['components'])
+    # With a long stand-in for the status lines a save puts over the rest.
+    status = ['x' * 300]
+    problems += _message_problems('panel', panel(cfg, status))
+    for number in range(1, len(_paged(GAME_SPECS)) + 1):
+        problems += _message_problems(f'games page {number}',
+                                      games_page(cfg, None, number, status))
     return problems

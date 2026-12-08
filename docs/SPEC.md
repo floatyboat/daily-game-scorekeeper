@@ -54,13 +54,15 @@ GUILDS                      GUILD#<guild_id>   per-server config: input_channel_
                                                daily_enabled, sticky_enabled,
                                                sticky_games, sticky_crown,
                                                delete_wordle_recap,
-                                               suppress_embeds,
                                                rotation_enabled, rotation_count,
                                                rotation_mode, rotation_keep_players,
                                                rotation_promote_players,
                                                rotation_off_mode,
-                                               game_overrides (map key->bool),
-                                               rotation_fixed (map key->bool),
+                                               game_counted, game_play,
+                                               game_rotation, rotation_fixed,
+                                               game_reactions,
+                                               game_strip_previews (the per-game
+                                               settings, each a map key->bool),
                                                last_finalized_day, last_posted_day,
                                                missing_since (set while the bot is
                                                not in the guild),
@@ -146,12 +148,16 @@ few enough values is a menu, anything else a text box.
 | `timezone` | Basics | `UTC` | IANA name |
 | `daily_enabled` | Basics | `true` | Whether the daily board posts |
 | `sticky_enabled` | Basics | `true` | Whether the sticky is maintained |
-| `rotation_enabled` | Basics | `true` | Score only a rotating subset of the enabled games each day |
+| `rotation_enabled` | Basics | `true` | Score only a rotating subset of the rotation's games each day; off, every counted game scores |
 | `commentary_enabled` | Basics | `true` | Whether the hourly commentary posts between boards — see Commentary |
-| `reactions_enabled` | Basics | `true` | Whether the sticky pass reacts to each fresh result with how it went and where it placed — see Reactions |
+| `reactions_enabled` | Basics | `true` | Whether the sticky pass reacts to each fresh result with how it went and where it placed, in the games with `game_reactions` on — the master switch; see Reactions |
 | `scoring` | Basics | `placement` | The points scale: `placement` (1st is worth the day's turnout), `per_game` (1 + players beaten, game by game) or `off` (scores only, no points) — see Scoring modes |
-| `game_overrides` | Games | `{}` | Each game the guild has explicitly switched on or off; a game with no entry follows its default |
-| `rotation_fixed` | Games | `{}` | Games kept in every day's rotation ("Always in the rotation"); only a `true` entry for a tracked game acts — see Daily rotation |
+| `game_counted` | Games | `{}` (every game on) | Games whose results are read: the board, streaks, reactions and `/stats`. Every other per-game setting acts only on a counted game — see Games and per-server settings |
+| `game_play` | Games | `{}` (the default-on games) | Games listed in `/play` and on the sticky's game row |
+| `game_rotation` | Games | `{}` (the default-on games) | Games each day's draw picks from; a counted game outside them is shown for no points — see Daily rotation |
+| `rotation_fixed` | Games | `{}` (none) | Games kept in every day's rotation ("Always in the rotation"), and so in it whatever `game_rotation` says — see Daily rotation |
+| `game_reactions` | Games | `{}` (every game on) | Games whose results get reactions, while `reactions_enabled` is on |
+| `game_strip_previews` | Games | `{}` (every game on) | Games whose results have their link previews stripped |
 | `hours_after_midnight` | Schedule | `0` | Hour the scoring day starts |
 | `post_hour` | Schedule | day start hour | Guild-local hour the board posts, repeating "Today's games" under it. The form shows the day start while it is unset, and a form saved without touching it leaves it unset |
 | `time_window_hours` | Schedule | `24` | Hours submissions stay open each day |
@@ -160,16 +166,14 @@ few enough values is a menu, anything else a text box.
 | `pin_keep_days` | Board | `30` | Days of boards kept pinned (1–`PIN_CAP`); older ones are unpinned |
 | `hundreds_of_messages` | Board | `1` | Input-channel volume (1–8), sets the fetch depth |
 | `daily_shame` | Board | `true` | Whether the posted board lists who skipped each scored game as a 💩 DNF, on the placement scale only |
-| `rotation_count` | Rotation | `5` | Games in the daily rotation, fixed games included; the upper bound is `len(GAME_SPECS)` (currently 28), so adding a game widens it; the form offers a menu while the values fit in one (25 games or fewer) and a text box past that, as now, and reads either shape back |
+| `rotation_count` | Rotation | `5` | Games in the daily rotation, fixed games included; the upper bound is `len(GAME_SPECS)` (currently 27), so adding a game widens it; the form offers a menu while the values fit in one (25 games or fewer) and a text box past that, as now, and reads either shape back |
 | `rotation_mode` | Rotation | `swap` | `swap` replaces under-played members, `random` re-draws daily |
 | `rotation_keep_players` | Rotation | `5` | Swap threshold to hold a seat: a scored game under it rotates out |
 | `rotation_promote_players` | Rotation | `5` | Swap threshold to win a seat: an off-rotation game reaching it rotates in |
 | `rotation_announce` | Rotation | `true` | Whether "Today's games" is posted; `false` draws the rotation silently and changes nothing else |
-| `sticky_games` | Sticky | `0` | Today's games as play buttons on the sticky (0–`MAX_BUTTONS_PER_ROW`, one row's worth); 0 skips the ranking pass entirely and hands Play the whole roster |
+| `sticky_games` | Sticky | `0` | Today's games on `/play` as play buttons on the sticky (0–`MAX_BUTTONS_PER_ROW`, one row's worth); 0 skips the ranking pass entirely and hands Play the whole list |
 | `sticky_crown` | Sticky | `true` | Whether the sticky names the 🏆 champion: whoever took the 👑 on the last board, with how many boards in a row from two on (see Read paths and display) |
-| `suppress_embeds` | Sticky | `true` | Whether link previews are stripped off counted results |
 | `delete_wordle_recap` | Sticky | `false` | Whether the sticky pass deletes the Wordle app's daily recap of yesterday's results |
-| `reactions_rotation_only` | Sticky | `false` | While a rotation governs the day, react only to its games |
 | `commentary_overrides` | Commentary | `{}` | Each message kind the guild has explicitly switched on or off, keyed by `Trigger.key`; a kind with no entry follows its default |
 | `commentary_midday_hour` | Commentary | `13` | Guild-local hour the midday standings board posts in, if anyone has scored by then; never later |
 | `commentary_last_call_hours` | Commentary | `3` | Hours before the window closes that the streak last call posts; `0` turns it off |
@@ -195,20 +199,32 @@ it is refused with instructions rather than going dark later. Until both channel
 set, the panel opens with what is still missing (`setup_panel.go_live_hint`) and
 highlights the Basics button.
 
-## Games and per-server enabling
+## Games and per-server settings
 
 - Each game is one `GameSpec` in `game_parser.GAME_SPECS`, carrying its key, title, emoji,
   metric, URL, puzzle-number function, match pattern, score parser, and `disabled` flag.
-- `GameSpec.disabled` is the game's **default only** — every game can be flipped either way
-  per guild. `config.game_overrides` stores just the games a guild has explicitly chosen,
-  even a choice that matches today's default, so a newly added game, or one a guild never
-  touched, reaches it with its coded default rather than a frozen snapshot of an old menu
-  submission.
-- Flipping a *shipped* game's default moves every guild with no explicit choice for it,
-  which includes guilds that customized the menu but never that game. Before such a flip,
-  `tools/hold_game_default.py <key> --write` writes each such guild's current state in as
-  an explicit choice (`store.hold_game_choice`, conditioned never to create the map or
-  overwrite a choice), so only guilds on pure defaults follow the flip.
+- Each game has six settings per guild (`store.GAME_FIELDS`), each a map holding just the
+  games the guild has explicitly chosen for, even a choice that matches today's default,
+  so a newly added game, or one a guild never touched, reaches it with its coded default
+  (`ConfigField.per_game`) rather than a frozen snapshot of an old submission:
+  - `game_counted` (every game on): whether the game is read at all — the parse, the
+    board, streaks, reactions, `/stats`. Every other setting acts only on a counted game
+    (`store.games_with`); a choice on a game that isn't counted waits, inert, until it is
+    counted again.
+  - `game_rotation` and `rotation_fixed`: the games the daily draw picks from, and the
+    ones seated in every draw — see Daily rotation.
+  - `game_play`: listed in `/play` and on the sticky's game row.
+  - `game_reactions` (on): reacted to, while `reactions_enabled` is on.
+  - `game_strip_previews` (on): link previews stripped as the sticky pass counts a result.
+
+  `GameSpec.disabled` is the default of `game_play` and `game_rotation` only: a game that
+  ships off is counted everywhere, but starts out of the rotation and off `/play`.
+- Flipping a *shipped* game's default moves every guild with no explicit choice for it in
+  `game_rotation` or `game_play`, which includes guilds that chose for other games but
+  never that one. Before such a flip, `tools/hold_game_default.py <key> --write` writes
+  each such guild's current state in as an explicit choice, per setting
+  (`store.hold_game_choice`, conditioned never to create the map or overwrite a choice),
+  so only guilds on pure defaults follow the flip.
 - `GameSpec.breakpoints` is `(great, good)`: where a result stops being great and where it
   stops being good, for its reaction (`game_parser.performance_tier`, see Reactions).
   Both are in the metric's own number, the one the board line prints: guesses, connections
@@ -228,21 +244,37 @@ highlights the Basics button.
   add to it: its `total` is 0 and its line prints the bare tally. A spec without breakpoints gets no
   great, good or rough: Minute Cryptic is the one game that carries none on purpose, being
   tiered on the day's community par instead.
-- The effective list is resolved by `spec_enabled(spec, overrides)` / `build_games(pn,
-  overrides)` and used by **all** paths: daily parse, aggregate updates, sticky counts, Play
-  list, Scores, scoreboard render.
-- Historical day and aggregate data for a disabled game is retained, and neither displayed
-  nor accrued while disabled.
-- The Games form in `/setup` manages the set: a multi-select of all games (two that split
-  the list, past 25 games; see the payload caps below), pre-selected to the guild's
-  current effective state. A save records each game whose state it switched and leaves
-  every other stored entry as it was (`setup_panel.Catalog`), so a choice a server made
-  once — even one that matches today's default — survives later saves, and a game it never
-  touched keeps following its coded default. A second multi-select on the same form, split
-  the same way, **Always in the rotation**, picks the games seated in every day's rotation
-  (`rotation_fixed`, the same `Catalog` machinery over the same list, uncapped; see Daily
-  rotation). It sits here rather than on the Rotation form because that form is already at
-  Discord's five fields.
+- Every path reads its setting through `store.game_on` / `store.games_with`
+  (`counted_games`, `rotation_pool`, `fixed_games`), and `build_games(pn, keys)` builds
+  just the counted games: daily parse, aggregate updates, sticky counts, Play list, Scores,
+  scoreboard render.
+- **Parse order is per server.** Each parse tries a message against the guild's counted
+  games most-played first (`scoreboard.by_participation`): the board's own order
+  (`game_sort_key`) less its first tier, today's count, which is what the parse is about
+  to produce — so the server streak, then players in the last 30 days, then all-time, then
+  the title. `match_message` keeps the first game that claims a message, so no two
+  patterns may claim the same one, and `GAME_SPECS` order means nothing to the parse; a
+  scan of every server's channel history (about 4,800 messages, December 2026) found no
+  message two games both parse. The order costs no extra read: it comes from the cached
+  aggregate partition (`guild_aggs`) the streak bundle reads just after, and the daily
+  fold drops that cache (`forget_aggs`), so the board it posts shows the streaks it folded.
+- Historical day and aggregate data for a game that isn't counted is retained, and neither
+  displayed nor accrued while it isn't.
+- `/setup`'s Games section opens **game pages** in place of a form: every game, most-played
+  first (the parse order, off the guild's `gather_streaks` bundle; by title where the
+  store can't serve it), shared evenly over pages of at most `GAMES_PER_PAGE` (10) and
+  edited in place, with Previous, Next and Back to setup. Each game's line says where it
+  stands and carries a **Settings** button opening its own form (`setup_panel.game_form`):
+  a radio group for the rotation — out, in, or always in, written to `game_rotation` and
+  `rotation_fixed` together — and a checkbox group for Counted, On /play, Reactions and
+  Strip link previews. A save records only the settings it changed, as each map with this
+  game's choice in it, and redraws the page that game is on. Under the games, three
+  buttons open forms that change one pair of settings across every game at once —
+  **Counted & /play**, **Rotation**, **Reactions & previews** — each two multi-selects
+  over every game on the `setup_panel.Catalog` machinery the commentary kinds use: a save
+  records each game whose state it switched and leaves every other stored entry as it
+  was, so a choice a server made once — even one that matches today's default — survives
+  later saves, and a game it never touched keeps following its coded default.
 - Wordle results posted as **images** by the official Wordle Discord bot are parsed with no
   configuration at all. That bot is one application, so it carries the same ID in every
   server it joins: `game_parser.WORDLE_BOT_ID` is a **constant, not a setting** — there is
@@ -255,19 +287,19 @@ highlights the Basics button.
   `build_avatar_pool` returns `{}` from an in-memory scan (`_has_multiplayer_wordle`) unless
   the window actually holds a multi-player grid — before any member fetch or CDN round
   trip. A server without the Wordle bot does no image work whatsoever.
-- Two Discord payload caps bound the game surfaces (constants in `scoreboard.py`, noted at
-  the `GAME_SPECS` declaration). The Games form is two menus of one option per spec (the
-  games tracked, and the games always in the rotation), 25 to a menu at most; past 25 specs
-  each splits by itself into two menus on the same form that share the games evenly (13
-  and 13 at 26), which holds the form inside Discord's five fields up to 50 specs
-  (`check_limits` refuses a deploy past that). `/play` is one
-  button per *enabled* game at 5 per row under the Random row, so a server may enable at
-  most `MAX_ENABLED_GAMES` (20): while one menu holds every game its `max_values` enforces
-  that in the picker, and `read_form` re-checks it on every submit (split menus can't see
-  each other's ticks), refusing the games change and saying how many to untick. A
-  default-on `GameSpec` shipping into a server already at 20 is the one way
-  past the cap; `build_play_response` drops the tail of that list and says how many it left
-  off rather than sending a sixth row.
+- Discord's payload caps bound the game surfaces (constants in `scoreboard.py` and
+  `setup_panel.py`, noted at the `GAME_SPECS` declaration), and `check_limits` refuses a
+  deploy past any of them. A game page is three components per game plus its text and two
+  rows of buttons, inside Components V2's 40. The forms that change a pair of settings are
+  two menus per setting, 25 options to a menu at most, each splitting by itself into two
+  that share the games evenly past 25 specs (14 and 13 at 27), which holds a form inside
+  Discord's five fields up to 50 specs. `/play` is a Components V2 message — a line of
+  text, the Random row, then the games five to a row — so it lists `MAX_PLAY_GAMES` (30):
+  the On /play form holds a server to that (moot below 31 specs), with `read_form`
+  re-checking it on every submit since split menus can't see each other's ticks. A
+  default-on `GameSpec` shipping into a server already at the cap is the one way past it;
+  `build_play_response` drops the tail of that list and says how many it left off rather
+  than sending a payload Discord would reject.
 
 ## Daily rotation
 
@@ -330,27 +362,30 @@ highlights the Basics button.
   least `rotation_promote_players` **join**.
   `rotation_count` is a hard cap on the drawn seats — more qualifiers than slots keeps the most played,
   with an exact tie favoring the sitting member (stable sort) — and the bot fills any
-  remaining slots at random from the enabled remainder, never a key that just fell
+  remaining slots at random from the rest of the pool, never a key that just fell
   out, unless nothing else is left to keep the board from shrinking. (Earn-in is a
   swap-mode rule.) `random` mode re-draws the whole set. Yesterday's list seeds the
   swap only when it actually governed the scored day.
-  Disabled games are never in the pool, and every consumer intersects the stored
-  rotation with the built game list, so a game switched off mid-day in `/setup` drops
-  out everywhere at once.
-- **Fixed games** (`rotation_fixed`, **Always in the rotation** on the Games form;
-  `store.fixed_games`). The tracked games a server ticks there are seated first in every
-  draw, whatever they drew, and take their seats out of `rotation_count`; only the seats
-  left are drawn, by the rules above, from the other enabled games, and yesterday's list
+  The pool is `store.rotation_pool`: the counted games in the rotation (`game_rotation`),
+  the ones always in it included. A game taken out of it keeps a seat it already holds
+  until the next draw; every consumer intersects the stored rotation with the built
+  (counted) game list, so a game no longer counted drops out everywhere at once. With the
+  rotation off, every counted game scores.
+- **Fixed games** (`rotation_fixed`, **Always in the rotation** on a game's form under
+  Games; `store.fixed_games`). The counted games a server sets always in are in the pool
+  whatever `game_rotation` says, seated first in every draw, whatever they drew, and take
+  their seats out of `rotation_count`; only the seats left are drawn, by the rules above,
+  from the rest of the pool, and yesterday's list
   is read against those same games, so a fixed game never holds, wins or blocks a drawn
   seat. As many fixed games as the count or more make the rotation exactly them, with
   nothing drawn. It is the small server's answer to the swap thresholds: below them, the
   one game its few players all play only reaches a seat when the random fill happens to
-  pick it, and never two days running. A fixed game that isn't tracked is inert (the
-  Games summary flags it) and is seated again once switched back on; an unfixed one goes
+  pick it, and never two days running. A fixed game that isn't counted is inert and is
+  seated again once counted again; an unfixed one goes
   back to the normal rules, so it keeps its seat only by drawing `rotation_keep_players`.
   Like every rotation setting it is read at the draw, so a change applies from the next
   one — nothing redraws mid-day.
-- **Off-rotation results.** Every enabled game is parsed, archived, and finalized on
+- **Off-rotation results.** Every counted game is parsed, archived, and finalized on
   every day, rotation or not — real points are frozen for off-rotation games, so
   per-game, per-player, and overall streaks stay alive off-rotation, and their play
   counts still drive earn-in. The rotation narrows the scoring to its own games: the
@@ -400,7 +435,7 @@ highlights the Basics button.
   advances only on a real run, so repeated test runs leave it untouched — over a day
   already drawn they announce that live set, and otherwise draw a throwaway one.
 - **Consumers.** The rotation picks the games the sticky's row draws from; bare `/play`
-  and the sticky's Play button are that row's **complement** — every enabled game *except*
+  and the sticky's Play button are that row's **complement** — every game on `/play` *except*
   the ones already on screen as buttons — so the two surfaces partition the roster instead
   of repeating it. `/play all:true` is the one list that carries both, scored games sorted
   above the rest; an exhausted complement points at it. With the row off (`sticky_games` 0)
@@ -433,7 +468,7 @@ players are (the test channel on a test run).
   form (built from the registry, so a new kind needs no `register_commands` run) and
   persistence. The
   per-kind switch is `commentary_overrides`, a map of explicit choices resolved by
-  `trigger_enabled()` exactly like `game_overrides` by `spec_enabled()`.
+  `trigger_enabled()` exactly as each per-game setting is by `store.game_on()`.
 - **Two cadences.** `HOURLY` kinds run on the daily lambda's tick
   (`lambda_function.commentary_tick`): the scheduled ones — last call, midday board,
   nudge — and the beatable-tie line, a nudge in spirit that waits for the hour and reads
@@ -681,8 +716,8 @@ players are (the test channel on a test run).
 
 ## Reactions
 
-With `reactions_enabled` on (the default), the sticky pass reacts to every fresh result
-with one to four emoji, in this order: where it placed in its game the moment it was
+With `reactions_enabled` on (the default), the sticky pass reacts to every fresh result in
+a game with `game_reactions` on (every game, by default) with one to four emoji, in this order: where it placed in its game the moment it was
 posted, how it went (drawn at random from that tier's pool), then a flourish or two if it
 was great enough to earn one.
 `sticky_lambda.react_to_results` does the Discord side; the rules are pure, in `game_parser`.
@@ -741,8 +776,8 @@ was great enough to earn one.
 - **Which results.** Matches are walked oldest first. A player's first result in a game is
   the one that counts, as on the board, and a repost gets nothing. The Wordle app's own
   messages count toward places but get no reaction: several players share one, and the app
-  keeps editing it. With `reactions_rotation_only` on and a rotation governing the day,
-  only that rotation's games get reactions; places still count every result.
+  keeps editing it. A game with `game_reactions` off gets no reactions; its results still
+  count toward places.
 - **Stateless and bounded.** An emoji the bot already has on a message (`me`) is skipped,
   so the several full passes that see a result add nothing twice. Only results newer than
   `REACTION_WINDOW` (20 minutes, past the probe's ten, so a reaction that failed is retried
@@ -918,14 +953,15 @@ retroactively.
   setting lives on the panel it opens (`setup_panel`).
   - **Panel.** An ephemeral Components V2 message: the whole configuration, one section
     per `setup_panel.SECTIONS` entry (Basics, Games, Schedule, Board, Rotation, Sticky,
-    Commentary), each a summary beside an Edit button.
+    Commentary), each a summary beside an Edit button — Open for Games, which swaps the
+    panel for the game pages in place (see Games and per-server settings).
   - **Forms.** Edit answers with that section's modal, filled in with what is stored at
     that moment. Discord caps a modal at five fields and won't open one from another,
     which is why the settings come in sections rather than as one form; on/off fields
     share one checkbox group per form, which is what keeps Basics, Board and Rotation
-    inside five. Rotation being full is also why its one per-game setting, the games
-    always in the rotation, is a second menu on the Games form, which picks from the
-    same list. `check_limits()` holds every form and the panel inside Discord's caps,
+    inside five. The per-game settings come a game at a time (Settings on a game page)
+    or a pair at a time across every game (the forms in `setup_panel.GAME_FORMS`).
+    `check_limits()` holds every form, game page and the panel inside Discord's caps,
     and `register_commands.py` refuses to register while one is over.
   - **First run.** A server with no scores channel gets the Basics form straight from
     `/setup` instead of the panel, so the step that makes the bot post can't be skipped;
@@ -933,19 +969,21 @@ retroactively.
   - **Saving.** A submitted form writes only the fields that differ from what it showed,
     so a setting a server never chose keeps following its default (`post_hour` included:
     the form shows the day start while it is unset). A value that can't be saved — an
-    unknown timezone, a non-number, a post hour before the day start, more games than
-    `MAX_ENABLED_GAMES`, a channel the bot can't see or one in another server — is named
-    at the top of the redrawn panel, and the rest of the form saves. Switching the sticky
-    off also deletes the existing one. The panel is redrawn in place (`UPDATE_MESSAGE`)
+    unknown timezone, a non-number, a post hour before the day start, more games on
+    `/play` than `MAX_PLAY_GAMES`, a channel the bot can't see or one in another server —
+    is named at the top of the redrawn panel, and the rest of the form saves. Switching
+    the sticky off also deletes the existing one. What the form was opened from — the
+    panel, or a game page for the per-game forms — is redrawn in place (`UPDATE_MESSAGE`)
     from the config the handler already holds plus the write, never re-read: `get_item`
     is eventually consistent.
   - **Stale controls.** Every custom_id `/setup` draws starts `setup_`, so a button or
     menu from a panel an earlier deploy drew still reaches the handler, which says to run
     `/setup` again.
-- **`/play`** — ephemeral list of today's games as link buttons, in `game_sort_key`
-  order, with streak suffixes, plus a Random row. Under a rotation it lists the games
-  that score today; the optional `all:true` lists every enabled game, scored games
-  sorted above off-rotation ones (see Daily rotation).
+- **`/play`** — ephemeral Components V2 list of the games on `/play` (`game_play`) as
+  link buttons, in `game_sort_key` order, with streak suffixes, under a line of text and a
+  Random row; V2 is what lets it run past five rows, up to `MAX_PLAY_GAMES`. It leaves out
+  the games already on the sticky's row; the optional `all:true` lists every one, scored
+  games sorted above off-rotation ones (see Daily rotation).
 - **`/stats`** — open to everyone, no permission gate: the invoker's own streaks, overall
   then per game, as an ephemeral reply. Deferred like the other live views, since it reads
   the channel to decide whether today counts yet. See Read paths and display.
@@ -956,7 +994,7 @@ retroactively.
   nothing a stranger typed can ping or unfurl in the dev's server.
   `game_parser.match_suggestion()` short-circuits games already in `GAME_SPECS` — exact
   name or key, or a spec's own host and path among the submitted links — and answers
-  whether the game is tracked or merely off in this server. Modal submits (interaction
+  whether the game is counted here or merely switched off in this server. Modal submits (interaction
   type 5) answer inline rather than deferring. A suggestion forwarded from a server is also
   kept (`store.record_suggestion`, keyed by server, user and name, so asking twice updates
   one item) before the post goes out — it outlives a failed post and the 30-day log, and
@@ -1014,8 +1052,8 @@ retroactively.
   covers the day before the one being tracked, so the Yesterday button is dropped until
   `last_posted_day` reaches that day.
 - Link-preview suppression rides on that pass: each message the sticky counts also gets its
-  embeds flagged away when `suppress_embeds` is on (the default). It therefore needs Manage
-  Messages, and does nothing in a guild with `sticky_enabled` off — that guild is skipped
+  embeds flagged away when its game has `game_strip_previews` on (every game, by default).
+  It therefore needs Manage Messages, and does nothing in a guild with `sticky_enabled` off — that guild is skipped
   before anything is scanned. Turning it off stops future stripping; it never restores an
   already-stripped preview.
 - So does Wordle-recap cleanup: with `delete_wordle_recap` on (off by default), every
@@ -1025,7 +1063,8 @@ retroactively.
   dropped from the working list, so a recap that landed on a settled sticky doesn't force
   a repost. A failed delete leaves the message in the list and the sticky reposts below
   it as usual.
-- Reactions ride on it too (`reactions_enabled`, on by default; see Reactions): after the
+- Reactions ride on it too (`reactions_enabled` and `game_reactions`, on by default; see
+  Reactions): after the
   sticky settles, in their own try/except, needing Add Reactions, and nothing at all in a
   guild with the sticky off.
 - With `daily_enabled` off the board stops and the sticky drops its Yesterday link; the

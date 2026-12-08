@@ -93,10 +93,10 @@ def backfill_days(session, cfg, tz, messages, start_dt, through_dt):
             pool = build_avatar_pool(session, day_msgs, checker, cfg['guild_id'])
             results, puzzle_numbers = parse_results(
                 day_msgs, day_dt, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-                avatar_hashes=pool, game_overrides=cfg['game_overrides'],
+                keys=store.counted_games(cfg), guild_id=cfg['guild_id'], avatar_hashes=pool,
             )
             if any(results.values()):
-                games = build_games(puzzle_numbers, cfg['game_overrides'])
+                games = build_games(puzzle_numbers, store.counted_games(cfg))
                 # History replays per game, whatever the server scores on
                 # today: the backfill archives no rotation, so a placement
                 # pool over every game would rescore old days on a scale

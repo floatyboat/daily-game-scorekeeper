@@ -491,13 +491,14 @@ class GameSpec:
       total_key puzzle_numbers slot whose value overrides `total` (bandle and
                 minute cryptic read their total off the message); parse must
                 emit it in its metadata
-      disabled  the game's DEFAULT state: guilds start with it untracked. Admins
-                flip any game either way per guild under Games in /setup
-                (game_overrides in the guild config); this flag only decides
-                what a guild gets before anyone touches the menu. Flipping it
-                on a shipped game would also move guilds that customized the
-                menu but never this game: tools/hold_game_default.py writes
-                their current state in first.
+      disabled  the game's DEFAULT place in /play and the rotation: a guild
+                starts with it in neither. Every game is counted everywhere
+                regardless, and admins set each game's settings either way per
+                guild on the game pages in /setup (store.GAME_FIELDS); this
+                flag only decides what a guild has before it chooses. Flipping
+                it on a shipped game would also move guilds that chose for
+                other games but never this one: tools/hold_game_default.py
+                writes their current state in first.
       breakpoints
                 (great, good): where a result stops being great, and where it
                 stops being good, for the reaction the sticky pass puts on
@@ -683,22 +684,6 @@ def _parse_gerrymandle(m, content):
     return (tier, hints, 0, hours * 3600 + minutes * 60 + seconds), {}
 
 
-def _parse_maptap_challenge(m, content):
-    score_match = re.search(r'Score: (\d+)', content, re.IGNORECASE)
-    if not score_match:
-        return None, {}
-    weighted_score = int(score_match.group(1))
-    raw_score = weighted_score
-    for line in content.split('\n'):
-        if 'score' in line.lower() or 'maptap' in line.lower():
-            continue
-        nums = re.findall(r'\d+', line)
-        if len(nums) >= 3:
-            raw_score = sum(int(n) for n in nums)
-            break
-    return (weighted_score, raw_score), {}
-
-
 def _parse_maptap(m, content):
     score_match = re.search(r'Final Score: (\d+)', content, re.IGNORECASE)
     if not score_match:
@@ -841,22 +826,18 @@ def _parse_costcodle(m, content):
 
 
 # --- The single source of truth ------------------------------------------------
-# List order is PARSE PRIORITY and is load-bearing: maptap_challenge must precede
-# maptap, whose '(.*)MapTap(.*)' pattern would otherwise swallow challenge
-# messages (match_message returns on the first hit). The scoreboard re-sorts by
-# player count then title at render time, so order does not affect display.
+# List order is only the order games are declared in. Each server tries a
+# message against its games most-played first (scoreboard.by_participation),
+# and match_message keeps the first game that claims it -- so no two patterns
+# may claim the same message, or which game counts it would depend on what a
+# server plays. The scoreboard sorts by its own play order at render time.
 #
-# Adding a game is one entry here and nothing else. Two rendered surfaces have
-# Discord payload caps this list feeds (scoreboard.py holds the constants): the
-# Games form in /setup is two menus of one option per spec -- the games tracked
-# and the games always in the rotation -- 25 to a menu at most, each splitting
-# by itself into two that share the games evenly past that (as they have since
-# the 26th game), so the form stays inside Discord's five components up to 50
-# games (setup_panel.check_limits refuses a deploy past it); and /play is one
-# button per ENABLED game, which is why a server may switch on at most
-# MAX_ENABLED_GAMES (20) of them. A default-on game lands in every server at
-# once, including one already at the cap; build_play_response is what copes
-# with that.
+# Adding a game is one entry here and nothing else. Discord's payload caps bound
+# what this list feeds (setup_panel.check_limits refuses a deploy past them):
+# the /setup game pages list ten games a page, the forms that change a setting
+# across every game are menus of 25 options at most (two to a setting past 25
+# games, which holds them inside a form's five fields up to 50 games), and
+# /play holds MAX_PLAY_GAMES (30) buttons, a server's whole list.
 
 GAME_SPECS = [
     GameSpec(
@@ -892,20 +873,15 @@ GAME_SPECS = [
         parse=_parse_pips,
     ),
     GameSpec(
-        key='maptap_challenge', emoji='⚡', title='MapTap Challenge', metric='maptap',
-        total=0, url='https://maptap.gg/adventures?gametype=challenge', disabled=True,
-        puzzle=lambda ref: (ref - datetime(2024, 6, 22)).days + 1,
-        pattern=lambda ref, n: re.compile(rf'MapTap Challenge Round.*{ref.strftime("%b")} {ref.day}', re.IGNORECASE),
-        parse=_parse_maptap_challenge,
-    ),
-    GameSpec(
         key='maptap', emoji='🎯', title='MapTap', metric='maptap',
         # Final Score is out of 1000. The maptap line never prints a total, so
         # the ceiling is carried for the ace alone.
         total=1000, url='https://maptap.gg',
         breakpoints=(900, 800),
         puzzle=lambda ref: (ref - datetime(2024, 6, 22)).days + 1,
-        pattern=lambda ref, n: re.compile(rf'(.*)MapTap(.*){ref.strftime("%B")} {ref.day}', re.IGNORECASE),
+        # Not a Challenge Round share: that mode isn't tracked, and its date
+        # reads like this one's whenever the short month is the whole name.
+        pattern=lambda ref, n: re.compile(rf'(.*)MapTap(?! Challenge)(.*){ref.strftime("%B")} {ref.day}', re.IGNORECASE),
         parse=_parse_maptap,
     ),
     GameSpec(
@@ -1295,17 +1271,9 @@ GAME_SPECS = [
 ]
 
 
-def spec_enabled(spec, game_overrides=None):
-    """Whether a game is tracked for a guild: the guild's explicit choice in
-    /setup when present, the spec's coded default otherwise."""
-    if game_overrides and spec.key in game_overrides:
-        return bool(game_overrides[spec.key])
-    return not spec.disabled
-
-
-def _draw_seats(enabled_keys, count, mode, keep_players, promote_players,
+def _draw_seats(pool, count, mode, keep_players, promote_players,
                 prev_rotation, results):
-    """The drawn seats of a new day's rotation: up to `count` of enabled_keys.
+    """The drawn seats of a new day's rotation: up to `count` of the pool's games.
 
     prev_rotation is yesterday's list only when it actually governed the day
     just scored, else None -- None or mode='random' means a fresh sample of
@@ -1318,23 +1286,23 @@ def _draw_seats(enabled_keys, count, mode, keep_players, promote_players,
     reverse. `count` is a hard cap -- more qualifiers than slots keeps
     the most played, and the sort is stable, so an exact tie favors the
     sitting member over the newcomer. Remaining slots are filled at random
-    from the enabled remainder -- never a key that just fell out, unless
+    from the rest of the pool -- never a key that just fell out, unless
     nothing else is left to keep the board from shrinking.
     """
-    target = min(count, len(enabled_keys))
+    target = min(count, len(pool))
     if target <= 0:
         return []
     if mode != 'swap' or not prev_rotation:
-        return random.sample(list(enabled_keys), target)
-    enabled = set(enabled_keys)
-    prev = [k for k in prev_rotation if k in enabled]
+        return random.sample(list(pool), target)
+    pooled = set(pool)
+    prev = [k for k in prev_rotation if k in pooled]
     prev_set = set(prev)
 
     def played(k):
         return len(results.get(k) or {})
 
     keep = [k for k in prev if played(k) >= keep_players]
-    promoted = [k for k in enabled_keys
+    promoted = [k for k in pool
                 if k not in prev_set and played(k) >= promote_players]
     dropped = [k for k in prev if played(k) < keep_players]
     rotation = keep + promoted
@@ -1342,7 +1310,7 @@ def _draw_seats(enabled_keys, count, mode, keep_players, promote_players,
         rotation.sort(key=lambda k: -played(k))
         rotation = rotation[:target]
     taken = set(rotation)
-    pool = [k for k in enabled_keys if k not in taken and k not in set(dropped)]
+    pool = [k for k in pool if k not in taken and k not in set(dropped)]
     random.shuffle(pool)
     while len(rotation) < target and pool:
         rotation.append(pool.pop())
@@ -1352,21 +1320,21 @@ def _draw_seats(enabled_keys, count, mode, keep_players, promote_players,
     return rotation
 
 
-def next_rotation(enabled_keys, count, mode, keep_players, promote_players,
+def next_rotation(pool, count, mode, keep_players, promote_players,
                   prev_rotation, results, fixed=()):
     """Draw the rotation for a new day: the game keys that will score on it.
 
-    The `fixed` games (a server's rotation_fixed, see store.fixed_games) that
-    are enabled are seated first, whatever they drew, and count toward `count`:
+    The `fixed` games (a server's rotation_fixed, see store.fixed_games) in
+    the pool are seated first, whatever they drew, and count toward `count`:
     as many as that or more, and they are the whole rotation. Only the seats
-    left are drawn (_draw_seats), from the other enabled games alone, and
+    left are drawn (_draw_seats), from the rest of the rotation alone, and
     yesterday's list is read against those same games, so a fixed game never
     holds, wins or blocks a drawn seat. With nothing fixed, this is exactly
     _draw_seats.
     """
     fixed = set(fixed)
-    seated = [k for k in enabled_keys if k in fixed]
-    rest = [k for k in enabled_keys if k not in fixed]
+    seated = [k for k in pool if k in fixed]
+    rest = [k for k in pool if k not in fixed]
     return seated + _draw_seats(rest, count - len(seated), mode, keep_players,
                                 promote_players, prev_rotation, results)
 
@@ -1419,19 +1387,21 @@ def match_suggestion(name='', url='', text=''):
 _pattern_cache = {}
 
 
-def build_games(puzzle_numbers, game_overrides=None):
+def build_games(puzzle_numbers, keys=None):
     """Resolve GAME_SPECS into concrete Game descriptors for one reference date.
 
-    game_overrides is the guild's per-game enable map (config.game_overrides);
-    games resolving disabled are dropped here, so they are skipped by both the
-    parser and the scoreboard. GAME_SPECS order (parse priority) is preserved;
-    the scoreboard re-sorts for display.
+    keys picks the games and their order: a guild's counted games
+    (store.counted_games), so a game it doesn't count is skipped by the
+    parser and the scoreboard alike. None builds every game, in GAME_SPECS
+    order. The scoreboard re-sorts for display.
     """
     ref = puzzle_numbers['reference_date']
+    by_key = {spec.key: spec for spec in GAME_SPECS}
     games = []
-    for spec in GAME_SPECS:
-        if not spec_enabled(spec, game_overrides):
-            continue
+    for key in (by_key if keys is None else keys):
+        spec = by_key.get(key)
+        if spec is None:
+            continue   # a key stored for a game since removed
         puzzle = spec.puzzle(ref)
         total = puzzle_numbers.get(spec.total_key, spec.total) if spec.total_key else spec.total
         pattern = _pattern_cache.get((spec.key, ref))
@@ -1455,8 +1425,8 @@ def match_message(msg, games, timestamp_checker, avatar_hashes=None):
     Returns a list of (game_key, score, metadata, user_id_override) tuples.
     user_id_override is None for everything except multi-player Wordle bot images,
     where each entry is attributed to the user matched by avatar. Returns [] if no
-    match. The first game whose pattern matches and yields a non-None score wins
-    (GAME_SPECS order is parse priority).
+    match. The first game whose pattern matches and yields a non-None score wins,
+    trying `games` in order (a server's most-played first; see GAME_SPECS).
     """
     content = msg['content']
     timestamp = msg['timestamp']
@@ -2458,7 +2428,7 @@ _REDUCTIONS = (
 )
 
 
-def format_scoreboard_components(results, reference_date, puzzle_numbers, title="Daily Game Scoreboard", minimum_players=1, streaks=None, game_overrides=None, rotation=None, rotation_off='shown', names=None, scoring=SCORING_PLACEMENT, standings_only=False, live=False, empty_hint=None, no_shows=True):
+def format_scoreboard_components(results, reference_date, puzzle_numbers, title="Daily Game Scoreboard", minimum_players=1, streaks=None, counted=None, rotation=None, rotation_off='shown', names=None, scoring=SCORING_PLACEMENT, standings_only=False, live=False, empty_hint=None, no_shows=True):
     """Format the scoreboard as Discord Components V2, within Discord's caps.
 
     Renders the full board, measures it, and if it breaks either cap re-renders
@@ -2477,9 +2447,9 @@ def format_scoreboard_components(results, reference_date, puzzle_numbers, title=
     "streak ended" callouts. Every one of those is a SERVER number -- a
     player's own streaks are /stats, not the board, so nothing here is per-
     player and no score line carries a marker. None renders exactly the
-    streak-less board. game_overrides is the guild's per-game enable map --
-    without it a guild-enabled game whose spec defaults to disabled would
-    silently drop out of the render.
+    streak-less board. counted is the guild's counted games
+    (store.counted_games), the ones its results were parsed for; None renders
+    every game.
 
     rotation is the day's rotation (key list) or None for an unrestricted
     board. Scored games keep the points summary and the scores section to
@@ -2522,7 +2492,7 @@ def format_scoreboard_components(results, reference_date, puzzle_numbers, title=
     while True:
         components = _render_scoreboard(
             results, reference_date, puzzle_numbers, title, minimum_players,
-            streaks, game_overrides, rotation, rotation_off, names, style,
+            streaks, counted, rotation, rotation_off, names, style,
             scoring, standings_only, live, empty_hint, no_shows)
         over = over_budget(components)
         if not over:
@@ -2631,12 +2601,12 @@ def empty_board_lines(reference_date, games, rotation, streaks, live, hint=None)
 
 
 def _render_scoreboard(results, reference_date, puzzle_numbers, title,
-                       minimum_players, streaks, game_overrides, rotation,
+                       minimum_players, streaks, counted, rotation,
                        rotation_off, names, style, scoring=SCORING_PLACEMENT,
                        standings_only=False, live=False, empty_hint=None,
                        no_shows=True):
     """One pass of the board at a given style. See format_scoreboard_components."""
-    games = build_games(puzzle_numbers, game_overrides)
+    games = build_games(puzzle_numbers, counted)
     rot = set(rotation) if rotation is not None else None
     components = []
 

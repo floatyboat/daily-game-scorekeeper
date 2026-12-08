@@ -44,11 +44,11 @@ from botocore.exceptions import ClientError
 
 # game_parser imports nothing local, so this stays a leaf-ward dependency --
 # scoreboard already pulls in both. The game table is needed here to bound the
-# rotation size against the games that actually exist, and to tell which of a
-# server's always-in games it tracks (fixed_games); the points fold, to crown
-# each day exactly as its board did.
+# rotation size against the games that actually exist, and to resolve each
+# server's per-game settings (games_with); the points fold, to crown each day
+# exactly as its board did.
 from game_parser import (CHAMPION_EMOJI, GAME_SPECS, SCORING_PLACEMENT, SCORING_PER_GAME,
-                         SCORING_OFF, crowned, scored_totals, spec_enabled)
+                         SCORING_OFF, crowned, scored_totals)
 
 TABLE_NAME = os.getenv('TABLE_NAME') or 'daily-game-tracker'
 AWS_REGION = os.getenv('AWS_REGION') or 'us-east-1'
@@ -101,6 +101,9 @@ class ConfigField:
         minimum   value bounds: enforced by apply() below, and a field bounded
         maximum   narrowly enough is offered as a menu rather than a text box
         choices   (value, label, describe) triples: the field's fixed options
+        per_game  for a map of each game's explicit choice -- the settings on
+                  the /setup game pages -- the game's setting before the
+                  server chooses: GameSpec -> bool. None for every other field.
 
     Same bargain as GameSpec in game_parser.py: adding a setting is one entry
     here, not coordinated edits across files that silently no-op when they
@@ -118,6 +121,7 @@ class ConfigField:
     minimum: int = None
     maximum: int = None
     choices: tuple = None
+    per_game: object = None
 
     def apply(self, value):
         """Incoming value -> what callers get: coerced, then held inside any
@@ -141,13 +145,31 @@ class ConfigField:
             return self.maximum
         return value
 
+    def chosen(self, spec, choices):
+        """A per-game setting for one game: the server's choice in `choices`
+        (this field's stored map) when it has made one, else per_game's."""
+        return bool(choices[spec.key]) if spec.key in choices else self.per_game(spec)
+
 
 def _overrides(value):
-    """game_overrides holds only the games a server has explicitly chosen, so
-    a newly added game -- or one it never touched -- reaches every guild with
-    its coded default rather than a frozen snapshot of an old Games form
-    submission."""
+    """A map of explicit choices -- a per-game setting, the commentary kinds --
+    holds only the entries a server has chosen, so an entry added later, or
+    one it never touched, reaches every guild with its coded default rather
+    than a frozen snapshot of an old form submission."""
     return {k: bool(v) for k, v in (value or {}).items()}
+
+
+def _on_by_default(spec):
+    """Where a game stands in /play and the rotation before a server chooses:
+    GameSpec.disabled is the one default both follow. Counting, reactions and
+    link stripping ignore it, since they are on for every game."""
+    return not spec.disabled
+
+
+# The per-game settings by name, for the code that reads them (games_with).
+COUNTED, PLAY, ROTATION, FIXED, REACTIONS, STRIP_PREVIEWS = (
+    'game_counted', 'game_play', 'game_rotation', 'rotation_fixed', 'game_reactions',
+    'game_strip_previews')
 
 
 # How the next day's rotation is picked, and whether the daily board shows
@@ -218,10 +240,12 @@ CONFIG_FIELDS = [
     # placed (sticky_lambda.react_to_results). On by default, since the invite
     # asks for Add Reactions; where the bot lacks it (an older invite, in a
     # server that restricts reactions), each pass stops at its first 403 and the
-    # sticky is unaffected.
+    # sticky is unaffected. The master switch over the per-game Reactions
+    # setting: off here, no game is reacted to, and each game's choice keeps.
     ConfigField('reactions_enabled', default=True, coerce=bool, section='basics',
                 label='Reactions',
-                describe='React to each result with how it went and where it placed'),
+                describe='React to results with how they went and where they placed; '
+                         'which games is under Games'),
     # How much a result is worth. The rotation picks WHICH games score each
     # day; this picks HOW. Placement is the rotation's own scale and the
     # default, so a server that never touches it sees no change on any
@@ -231,18 +255,42 @@ CONFIG_FIELDS = [
                 label='Scoring', choices=SCORING_MODES,
                 describe='How a result turns into points on the board'),
 
-    ConfigField('game_overrides', default={}, coerce=_overrides, section='games',
-                label='Games',
-                describe='Unticked games are ignored: not read, not scored, not listed in Play'),
-    # The rotation's one per-game setting. It sits on the Games form because it
-    # is picked from the same list, and the Rotation form is at Discord's five
-    # components. A map of explicit choices like game_overrides, so it rides
-    # the same menu (setup_panel.CATALOGS); no game is fixed by default, so
-    # only a True entry acts.
-    ConfigField('rotation_fixed', default={}, coerce=_overrides, section='games',
-                label='Always in the rotation',
+    # The per-game settings: one map per setting, each holding only the games a
+    # server has chosen, over a default per game (per_game). The game pages in
+    # /setup edit them a game at a time (setup_panel.game_form), and a pair at a
+    # time across every game from the forms those pages open -- one per section
+    # below. Counting comes first because the rest act only on a counted game:
+    # one that isn't is never read, so there is nothing to score, list, react
+    # to or strip, and its other choices wait until it is counted again.
+    ConfigField(COUNTED, default={}, coerce=_overrides, section='games_play',
+                label='Counted', per_game=lambda spec: True,
+                describe='Read from the scores channel, onto the board and into streaks. '
+                         'Off ignores it'),
+    ConfigField(PLAY, default={}, coerce=_overrides, section='games_play',
+                label='On /play', per_game=_on_by_default,
+                describe='Listed as a link to play, in /play and on the sticky'),
+    # The games the daily draw picks from. A counted game outside them still
+    # shows on the board, for no points. Unused while the rotation is off,
+    # when every counted game scores.
+    ConfigField(ROTATION, default={}, coerce=_overrides, section='games_rotation',
+                label='In the rotation', per_game=_on_by_default,
+                describe="The games each day's draw picks from. Outside it a game is "
+                         'counted for no points'),
+    # Seated in every draw, and so in the rotation whatever the setting above
+    # says. No game is fixed by default, so only a True entry acts.
+    ConfigField(FIXED, default={}, coerce=_overrides, section='games_rotation',
+                label='Always in the rotation', per_game=lambda spec: False,
                 describe='Kept in however many play them. Each takes one of the daily seats; '
                          'the draw fills the rest.'),
+    # Both happen on the sticky's pass as it counts each result, so with the
+    # sticky off neither runs.
+    ConfigField(REACTIONS, default={}, coerce=_overrides, section='games_reactions',
+                label='Reactions', per_game=lambda spec: True,
+                describe='How each result went and where it placed, while Reactions is on '
+                         'under Basics'),
+    ConfigField(STRIP_PREVIEWS, default={}, coerce=_overrides, section='games_reactions',
+                label='Strip link previews', per_game=lambda spec: True,
+                describe='Remove the preview card from each result as it is counted'),
 
     ConfigField('hours_after_midnight', default=0, coerce=int, section='schedule',
                 label='Day starts at', unit='clock', minimum=0, maximum=23,
@@ -284,7 +332,7 @@ CONFIG_FIELDS = [
                 describe='List who skipped each scored game as \U0001F4A9 DNF '
                          '(placement scoring only)'),
 
-    # Score only a rotating subset of the enabled games each day. The two swap
+    # Score only a rotating subset of the rotation's games each day. The two swap
     # thresholds are separate from the minimum_players display gate, and from
     # each other -- how hard a seat is to hold is a different question from
     # how hard one is to win.
@@ -326,24 +374,15 @@ CONFIG_FIELDS = [
     ConfigField('sticky_crown', default=True, coerce=bool, section='sticky',
                 label='Show the champion',
                 describe=f"{CHAMPION_EMOJI} the last board's winner, and how many boards in a row"),
-    # Link stripping, the recap cleanup and the reactions all happen on the
-    # sticky pass as it counts each result, so they share its section: with
-    # the sticky off, none of them runs.
-    ConfigField('suppress_embeds', default=True, coerce=bool, section='sticky',
-                label='Strip link previews',
-                describe='Remove the preview card from each result as it is counted'),
+    # The recap cleanup happens on the sticky pass as it reads the channel, so
+    # it shares its section: with the sticky off, it doesn't run.
     ConfigField('delete_wordle_recap', default=False, coerce=bool, section='sticky',
                 label='Delete the Wordle recap',
                 describe="Remove the Wordle app's daily recap of yesterday's results"),
-    # For a server that only wants the games that score today reacted to; it
-    # changes nothing on an unrestricted day.
-    ConfigField('reactions_rotation_only', default=False, coerce=bool, section='sticky',
-                label='React to rotation games only',
-                describe="While the rotation is on, react only to the day's games"),
 
-    # The per-kind overrides are a map like game_overrides, so a Trigger added
-    # in code reaches every server with its coded default; the numbers below
-    # are what the triggers are tuned by.
+    # The per-kind overrides are a map like the per-game settings, so a Trigger
+    # added in code reaches every server with its coded default; the numbers
+    # below are what the triggers are tuned by.
     ConfigField('commentary_overrides', default={}, coerce=_overrides,
                 section='commentary', label='Messages',
                 describe='Which kinds of commentary post'),
@@ -385,6 +424,7 @@ CONFIG_FIELDS = [
 ]
 
 CONFIG_DEFAULTS = {f.name: f.default for f in CONFIG_FIELDS}
+GAME_FIELDS = {f.name: f for f in CONFIG_FIELDS if f.per_game}
 
 # The channel settings: where scores are read, then where the board posts.
 CHANNEL_FIELDS = ('input_channel_id', 'output_channel_id')
@@ -425,13 +465,36 @@ def current_rotation(cfg, day):
     return None
 
 
+def game_on(cfg, name, spec):
+    """Whether per-game setting `name` (a GAME_FIELDS key) is on for one game in
+    this server: its explicit choice, else the setting's default for the game."""
+    return GAME_FIELDS[name].chosen(spec, cfg[name])
+
+
+def games_with(cfg, name):
+    """The games per-game setting `name` is on for, in GAME_SPECS order -- and
+    counted, since a game that isn't is never read: there is nothing for any
+    other setting to act on, and its choices wait, inert, until it is counted
+    again."""
+    return [s.key for s in GAME_SPECS if game_on(cfg, COUNTED, s) and game_on(cfg, name, s)]
+
+
+def counted_games(cfg):
+    """The games this server reads results for, in GAME_SPECS order: what every
+    parse matches against, and so all the board, the streaks and /stats see."""
+    return games_with(cfg, COUNTED)
+
+
 def fixed_games(cfg):
-    """The games every draw seats first (rotation_fixed), in GAME_SPECS order:
-    the ones ticked there that the server also tracks. A ticked game that isn't
-    tracked stays in the map, inert, and is seated again from the next draw
-    once it is switched back on."""
-    return [s.key for s in GAME_SPECS
-            if cfg['rotation_fixed'].get(s.key) and spec_enabled(s, cfg['game_overrides'])]
+    """The games every draw seats first (rotation_fixed), in GAME_SPECS order."""
+    return games_with(cfg, FIXED)
+
+
+def rotation_pool(cfg):
+    """The games the daily draw picks from, in GAME_SPECS order: the ones in
+    the rotation, the ones always in it included."""
+    pool = set(games_with(cfg, ROTATION)) | set(fixed_games(cfg))
+    return [s.key for s in GAME_SPECS if s.key in pool]
 
 
 _resource = None
@@ -753,7 +816,7 @@ def get_crown(guild_id):
     return table().get_item(Key={'PK': guild_pk(guild_id), 'SK': CROWN_AGG_SK}).get('Item')
 
 
-def _effective_config(item):
+def effective_config(item):
     """Stored config item -> plain dict with defaults filled and every value run
     through its field's coercion, so callers never see DynamoDB types (numbers
     come back as Decimal) or missing keys. Each field's `coerce` also hands back
@@ -773,14 +836,14 @@ def default_config(guild_id=None):
     """Effective config for a guild with no stored item (e.g. an interaction
     from a server that never ran /setup) -- all defaults, nothing enabled to
     post anywhere because both channels are None."""
-    return _effective_config({'guild_id': guild_id} if guild_id else {})
+    return effective_config({'guild_id': guild_id} if guild_id else {})
 
 
 def get_config(guild_id):
     """Effective config for one guild, or None when it has never been set up."""
     resp = table().get_item(Key={'PK': GUILDS_PK, 'SK': config_sk(guild_id)})
     item = resp.get('Item')
-    return _effective_config(item) if item else None
+    return effective_config(item) if item else None
 
 
 CONFIGS_TTL_SECONDS = 120
@@ -800,9 +863,16 @@ def all_configs():
     if _configs_cache and _configs_cache[0] > time.monotonic():
         return _configs_cache[1]
     items = _query_all(KeyConditionExpression=Key('PK').eq(GUILDS_PK))
-    configs = [_effective_config(it) for it in items]
+    configs = [effective_config(it) for it in items]
     _configs_cache = (time.monotonic() + CONFIGS_TTL_SECONDS, configs)
     return configs
+
+
+def config_items():
+    """Every guild's config item as stored: no defaults filled, nothing
+    coerced, retired attributes included. For a one-off migration, which has to
+    read the fields CONFIG_FIELDS no longer declares."""
+    return _query_all(KeyConditionExpression=Key('PK').eq(GUILDS_PK))
 
 
 # --- Writes ---------------------------------------------------------------------
@@ -825,19 +895,18 @@ def update_config(guild_id, updates):
     )
 
 
-def hold_game_choice(guild_id, game_key, enabled):
-    """Write one game into a guild's game_overrides as an explicit choice --
-    tools/hold_game_default.py's write, ahead of flipping that game's default.
-    Conditioned both ways: a guild with no overrides map follows the defaults
-    and must keep following them, and a choice already there (a Games save
-    landing first) is never overwritten. Returns whether it wrote."""
+def hold_game_choice(guild_id, name, game_key, enabled):
+    """Write one game into a guild's per-game setting `name` as an explicit
+    choice -- tools/hold_game_default.py's write, ahead of flipping that game's
+    default. Conditioned both ways: a guild with no map for the setting follows
+    the defaults and must keep following them, and a choice already there (a
+    save landing first) is never overwritten. Returns whether it wrote."""
     try:
         table().update_item(
             Key={'PK': GUILDS_PK, 'SK': config_sk(guild_id)},
-            UpdateExpression='SET game_overrides.#k = :v',
-            ConditionExpression='attribute_exists(game_overrides) AND '
-                                'attribute_not_exists(game_overrides.#k)',
-            ExpressionAttributeNames={'#k': game_key},
+            UpdateExpression='SET #m.#k = :v',
+            ConditionExpression='attribute_exists(#m) AND attribute_not_exists(#m.#k)',
+            ExpressionAttributeNames={'#m': name, '#k': game_key},
             ExpressionAttributeValues={':v': bool(enabled)},
         )
     except ClientError as e:
@@ -900,9 +969,9 @@ def _put_guarded(item, day, stats):
 def finalize_day(guild_id, day, results, points_by_game, game_keys, rotation=None):
     """Fold one finalized day into every aggregate. Safe to re-run.
 
-    game_keys is the enabled-game universe for the guild: games in it with no
-    results get their streak-break bookkeeping; games outside it (disabled) are
-    left untouched.
+    game_keys is the guild's counted games: games in it with no results get
+    their streak-break bookkeeping; games outside it (not counted) are left
+    untouched.
 
     Streaks advance on SCORING, not on posting: a player earns points unless
     their result was a poop, so points_by_game (already passed for the archive)

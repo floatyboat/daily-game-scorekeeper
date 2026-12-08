@@ -17,7 +17,7 @@ from scoreboard import (
     DISCORD_API_BASE, FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS,
     make_session, fetch_messages, reference_date, is_scoreboard_message,
     is_sticky_message, is_wordle_recap, build_avatar_pool, safe_guild_id,
-    gather_streaks, guild_aggs, player_aggs_loader, send_commentary,
+    by_participation, gather_streaks, guild_aggs, player_aggs_loader, send_commentary,
     PLAY_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
     STICKY_HEADING,
 )
@@ -91,8 +91,9 @@ def delete_message(channel_id, message_id):
 def suppress_embeds(channel_id, message):
     """Strip URL previews on a matched game-score message.
 
-    Per-guild, via the `suppress_embeds` config field -- run_guild owns that
-    gate and this stays the mechanism. No-op when the message has no embeds or
+    Per game, via the server's Strip link previews setting
+    (store.STRIP_PREVIEWS) -- run_guild owns that gate and this stays the
+    mechanism. No-op when the message has no embeds or
     already has the flag set. Requires MANAGE_MESSAGES for messages the bot
     didn't author; failures are swallowed so a missing perm or since-deleted
     message doesn't kill the run.
@@ -127,8 +128,8 @@ def react_to_results(channel_id, posts, games, now, react_keys=None):
     -- the one the board keeps -- so a repost gets nothing. The Wordle app's own
     messages count toward places but get no reaction: several players share
     one, and the app keeps editing it. react_keys, when given, limits the
-    reactions (never the places) to those games: the rotation, for a guild
-    that only wants the games that score today reacted to.
+    reactions (never the places) to those games: the ones the server has
+    Reactions on for.
 
     Stateless, like suppress_embeds: an emoji the bot already has on a message
     is skipped, so the passes that see a result again add nothing. Returns a
@@ -406,7 +407,9 @@ def run_guild(cfg, force=False):
 
     rotation = store.current_rotation(cfg, today_day)
     puzzle_numbers = compute_puzzle_numbers(today)
-    games = build_games(puzzle_numbers, cfg['game_overrides'])
+    counted = store.counted_games(cfg)
+    games = by_participation(gid, today, build_games(puzzle_numbers, counted))
+    strip = set(store.games_with(cfg, store.STRIP_PREVIEWS))
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
 
@@ -440,7 +443,9 @@ def run_guild(cfg, force=False):
         entries = match_message(msg, games, checker, avatar_hashes=avatar_pool)
         if not entries:
             continue
-        if cfg['suppress_embeds'] and suppress_embeds(channel_id, msg):
+        # One game per message: a Wordle app grid lists several players, but
+        # every one of them is a Wordle result.
+        if entries[0][0] in strip and suppress_embeds(channel_id, msg):
             suppressed += 1
         for game_key, score, metadata, uid_override in entries:
             user_id = uid_override or msg.get('interaction_metadata', {}).get('user', {}).get('id') or msg['author']['id']
@@ -455,10 +460,11 @@ def run_guild(cfg, force=False):
                              cfg['minimum_players'])
     server_streak = (streaks or {}).get('server', 0)
 
-    # What the sticky advertises: the games that actually score today, in the
-    # app-wide order, with the same labels Play uses.
+    # What the sticky advertises: the games that actually score today and are
+    # on /play, in the app-wide order, with the same labels Play uses.
     rot = set(rotation) if rotation is not None else None
-    playable = games if rot is None else [g for g in games if g.key in rot]
+    play = set(store.games_with(cfg, store.PLAY))
+    playable = [g for g in games if g.key in play and (rot is None or g.key in rot)]
 
     # The game row: today's games as buttons, playable without opening
     # anything. sticky_games is 0 by default, and then the ordering pass never
@@ -504,15 +510,14 @@ def run_guild(cfg, force=False):
     # try/except, like the commentary's. The games are rebuilt off this
     # parse, so bandle and minute cryptic carry the totals their shares gave.
     if cfg['reactions_enabled']:
-        react_keys = rot if cfg['reactions_rotation_only'] else None
         try:
             notes.append(react_to_results(
-                channel_id, posts, build_games(puzzle_numbers, cfg['game_overrides']),
-                now_local, react_keys))
+                channel_id, posts, build_games(puzzle_numbers, counted), now_local,
+                set(store.games_with(cfg, store.REACTIONS))))
         except Exception as e:
             traceback.print_exc()
             notes.append(f'reactions FAILED {type(e).__name__}: {e}')
-    if cfg['suppress_embeds']:
+    if strip:
         notes.append(f'embeds suppressed: {suppressed}')
     if cfg['delete_wordle_recap']:
         notes.append(f'recaps deleted: {recaps_deleted}')

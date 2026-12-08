@@ -155,6 +155,7 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
                 players_30d.setdefault(k, set()).update(sc)
 
     stream = sorted((m for m in history if start - timedelta(hours=6) <= ts(m) < close), key=ts)
+    counted = store.counted_games(cfg)
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
     pool = build_avatar_pool(session, stream, checker, cfg['guild_id'])
@@ -187,8 +188,8 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
             idx += 1
             visible.insert(0, msg)
             pn_probe = parse_results([], today, tz, cfg['hours_after_midnight'],
-                                     cfg['time_window_hours'])[1]
-            games_now = build_games(pn_probe, cfg['game_overrides'])
+                                     cfg['time_window_hours'], keys=counted)[1]
+            games_now = build_games(pn_probe, counted)
             entries = match_message(msg, games_now, checker, avatar_hashes=pool)
             author = msg['author']['id']
             if ts(msg) < start:
@@ -213,8 +214,8 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
             matched = []
             results, pn = parse_results(
                 visible, today, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-                avatar_hashes=pool, game_overrides=cfg['game_overrides'], posts=matched)
-            games = build_games(pn, cfg['game_overrides'])
+                keys=counted, avatar_hashes=pool, posts=matched)
+            games = build_games(pn, counted)
             streaks = streak_bundle(aggs, day, results, games, cfg['minimum_players'],
                                     players_30d)
             tick = commentary.make_tick(cfg_now, minute, visible, results, pn, matched, streaks,

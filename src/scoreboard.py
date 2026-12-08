@@ -8,8 +8,9 @@ from urllib3.util.retry import Retry
 
 import store
 from game_parser import (
-    compute_puzzle_numbers, build_games, scoring_players, board_heading,
-    make_timestamp_checker, match_message, _avatar_ahash, WORDLE_BOT_ID,
+    compute_puzzle_numbers, build_games, scoring_players, board_heading, game_sort_key,
+    make_timestamp_checker, match_message, _avatar_ahash, MAX_TOTAL_COMPONENTS,
+    WORDLE_BOT_ID,
 )
 
 DISCORD_API_BASE = 'https://discord.com/api/v10'
@@ -59,21 +60,20 @@ TEXT_CHANNEL_TYPES = (0, 5)   # guild text, announcement
 PERM_ADMINISTRATOR = 0x8
 PERM_MANAGE_GUILD = 0x20
 
-# Discord payload caps the rendered surfaces have to fit inside. The Games form
-# in /setup is two menus of one option per GameSpec (the games tracked, and the
-# games always in the rotation), MAX_SELECT_OPTIONS to a menu, each split
-# across menus once GAME_SPECS outgrows one (setup_panel) rather than
-# truncated -- a game missing from the form couldn't be turned on at all. /play
-# is one button per ENABLED game, in MAX_ACTION_ROWS rows of which the Random
-# row takes one -- so a server may enable at most MAX_ENABLED_GAMES, and the
-# Games form enforces it. GAME_SPECS itself can grow past that; a server just
-# can't switch every game on at once.
-MAX_ACTION_ROWS = 5          # top-level components in one message
+# Discord payload caps the rendered surfaces have to fit inside. The /setup
+# forms that change one setting across every game are menus of one option per
+# GameSpec, MAX_SELECT_OPTIONS to a menu, split across menus once GAME_SPECS
+# outgrows one (setup_panel) rather than truncated -- a game missing from a
+# form couldn't be set at all. /play is a Components V2 message: a line of
+# text, the Random row, then the games five to a row, inside V2's
+# MAX_TOTAL_COMPONENTS (every row and button counts) -- so it lists
+# MAX_PLAY_GAMES, and the On /play form holds a server to that.
+MAX_ACTION_ROWS = 5          # top-level rows in a message that isn't Components V2
 MAX_BUTTONS_PER_ROW = store.MAX_BUTTONS_PER_ROW   # bounds sticky_games, so it lives there
 MAX_SELECT_OPTIONS = 25      # options in one string select
 MAX_MESSAGE_LENGTH = 2000    # characters in one message's content
-# Games one server may track: exactly the /play buttons that fit under Random.
-MAX_ENABLED_GAMES = MAX_BUTTONS_PER_ROW * (MAX_ACTION_ROWS - 1)
+# Games one /play lists: the rows of five that fit beside its text and Random row.
+MAX_PLAY_GAMES = MAX_BUTTONS_PER_ROW * ((MAX_TOTAL_COMPONENTS - 3) // (1 + MAX_BUTTONS_PER_ROW))
 
 
 # (connect, read) seconds applied to every Discord call made through
@@ -167,8 +167,8 @@ _aggs_cache = {}   # guild_pk -> (expires, {SK: item})
 
 def guild_aggs(guild_id):
     """The guild's whole AGG# partition as {SK: item}, cached AGGS_TTL_SECONDS.
-    The board's streak bundle and the commentary's player roster both read it,
-    so one Query per pass serves both."""
+    The parse's game order, the board's streak bundle and the commentary's
+    player roster all read it, so one Query per pass serves them all."""
     gpk = store.guild_pk(guild_id)
     cached = _aggs_cache.get(gpk)
     if cached and cached[0] > time.monotonic():
@@ -176,6 +176,12 @@ def guild_aggs(guild_id):
     aggs = store.query_aggs(gpk)
     _aggs_cache[gpk] = (time.monotonic() + AGGS_TTL_SECONDS, aggs)
     return aggs
+
+
+def forget_aggs(guild_id):
+    """Drop the guild's cached partition: the daily fold has just rewritten it,
+    and the board it posts next has to show the streaks that fold produced."""
+    _aggs_cache.pop(store.guild_pk(guild_id), None)
 
 
 def player_aggs_loader(guild_id):
@@ -402,16 +408,30 @@ def reference_date(now, tz, hours_after_midnight, days_back=0):
     return aware.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
 
 
+def by_participation(guild_id, ref_date, games):
+    """`games` most-played first: the order a server's parse tries each message
+    against them. It is the board's own order (game_sort_key) less its first
+    tier, today's count, which is what the parse is about to produce -- so the
+    server streak, then the players in the last 30 days, then all-time, then
+    the title. A store that can't be read leaves the title to order them.
+    """
+    standing = gather_streaks(guild_id, ref_date, {}, games)
+    return sorted(games, key=lambda g: game_sort_key(g, {}, standing))
+
+
 def parse_results(messages, ref_date, tz, hours_after_midnight, time_window_hours,
-                  *, avatar_hashes=None, game_overrides=None, posts=None):
+                  *, keys, guild_id=None, avatar_hashes=None, posts=None):
     """Parse one day's results out of `messages`: (results, puzzle_numbers).
+
+    keys are the guild's counted games (store.counted_games), tried against
+    each message in the guild's own play order (by_participation).
 
     posts, when given, is filled with (msg, game_key, user_id, score) for every
     result matched, newest first as fetched: who posted what, where and when,
     which the commentary's tick reads (commentary.make_tick).
     """
     puzzle_numbers = compute_puzzle_numbers(ref_date)
-    games = build_games(puzzle_numbers, game_overrides)
+    games = by_participation(guild_id, ref_date, build_games(puzzle_numbers, keys))
     checker = make_timestamp_checker(ref_date, tz, hours_after_midnight, time_window_hours)
     results = defaultdict(dict)
     for msg in messages:
