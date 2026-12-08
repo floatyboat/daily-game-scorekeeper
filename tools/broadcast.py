@@ -42,7 +42,7 @@ load_dotenv()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 
 from game_parser import (                                            # noqa: E402
-    GAME_SPECS, game_link_button, match_suggestion, spec_enabled,
+    GAME_SPECS, game_link_button, match_suggestion,
 )
 from scoreboard import (                                             # noqa: E402
     DISCORD_API_BASE, make_session, FLAG_SUPPRESS_EMBEDS,
@@ -79,16 +79,16 @@ def _people(user_ids):
 def thank_you_message(spec, user_ids, enabled):
     """The note to a server a game was suggested from, naming who asked.
 
-    Worded off that server's own setting rather than the spec's default: an
-    admin may already have found the game and switched it on, and being told to
+    Worded off that server's own setting rather than the spec's default: a game
+    is counted everywhere unless an admin has taken it off, and being told to
     turn on a game that is already on reads as nobody having looked.
     """
     thanks = f'Thank you {_people(user_ids)} for suggesting {spec.emoji} **{spec.title}**!'
     if enabled:
-        return (f"{thanks} It's already switched on here, so post your results "
+        return (f"{thanks} It's already counted here, so post your results "
                 f"and they'll land on the board.")
-    return (f'{thanks} You can now find it in the game menu, and an admin can turn '
-            f'it on under Games in `/setup`.')
+    return (f'{thanks} You can now find it in the game menu, and an admin can count '
+            f'it under Games in `/setup`.')
 
 
 def answered_suggestions(spec, only_guilds, again):
@@ -125,7 +125,7 @@ def game_sends(spec, configs, channel_field, only_guilds, again):
             continue
         # Oldest first, each person once however many times they asked.
         users = tuple(dict.fromkeys(it['user_id'] for it in items))
-        enabled = spec_enabled(spec, cfg['game_overrides'])
+        enabled = spec.key in store.counted_games(cfg)
         sends.append(Send(gid, str(channel_id),
                           thank_you_message(spec, users, enabled),
                           [{'type': 1, 'components': [game_link_button(spec)]}],

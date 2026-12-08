@@ -105,8 +105,7 @@ def build(n_games, n_players, *, broken=False, off_rotation=0, with_names=True,
     gp.GAME_SPECS = spec_pool(n_games)
     try:
         pn = gp.compute_puzzle_numbers(REF)
-        overrides = {s.key: True for s in gp.GAME_SPECS}
-        games = gp.build_games(pn, overrides)
+        games = gp.build_games(pn)
         uids = [str(100000000000000000 + i) for i in range(n_players)]
         results = {g.key: {u: fake_score(g.metric, i)
                            for i, u in enumerate(turnout(uids, gi, skipped))}
@@ -122,7 +121,6 @@ def build(n_games, n_players, *, broken=False, off_rotation=0, with_names=True,
         with contextlib.redirect_stdout(log):
             board = gp.format_scoreboard_components(
                 results, REF, pn, minimum_players=1, streaks=streaks,
-                game_overrides=overrides,
                 rotation=(keys[:n_games - off_rotation] if off_rotation else None),
                 rotation_off='shown', names=names)
         rungs = [line.split('retrying with ')[1]
@@ -194,6 +192,12 @@ def main():
             board, rungs, out = build(n_games, n_players, **kw)
             check(f'{label} ({n_games}x{n_players})', board, rungs, out,
                   failures, args.report)
+    # Every game is counted, so a rotation day can carry every other game the
+    # server played below its five scored ones.
+    for n_games, n_players in ((n_specs, 6), dense, (30, 6)):
+        board, rungs, out = build(n_games, n_players, off_rotation=n_games - 5)
+        check(f'5 scored, the rest counted ({n_games}x{n_players})', board, rungs, out,
+              failures, args.report)
 
     # A board that already fits must be untouched by the ladder: those posts
     # have to render exactly as they did before the preflight existed. Full

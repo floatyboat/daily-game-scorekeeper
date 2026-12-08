@@ -9,11 +9,12 @@ from zoneinfo import ZoneInfo
 from game_parser import (format_scoreboard_components, make_timestamp_checker,
                          build_games, points_per_game, compute_puzzle_numbers,
                          next_rotation, game_sort_key, game_link_button,
-                         scoring_players, GAME_SPECS, spec_enabled)
+                         scoring_players)
 from scoreboard import (
     DISCORD_API_BASE, make_session, fetch_messages, fetch_bot_guild_ids,
     reference_date, parse_results, build_avatar_pool, build_name_map,
-    is_scoreboard_message, gather_streaks, guild_aggs, player_aggs_loader, send_commentary,
+    is_scoreboard_message, gather_streaks, guild_aggs, forget_aggs, player_aggs_loader,
+    send_commentary,
     FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS, FLAG_IS_COMPONENTS_V2,
     MAX_BUTTONS_PER_ROW, MAX_ACTION_ROWS,
 )
@@ -152,7 +153,7 @@ def persist_results(cfg, results, puzzle_numbers, ref_date, games, rotation=None
     """
     try:
         day = store.day_str(ref_date)
-        # Every enabled game is scored and frozen, off-rotation ones included
+        # Every counted game is scored and frozen, off-rotation ones included
         # -- the rotation narrows the board, not the archive. It does set the
         # scale its own games freeze on, so what the item stores for them is
         # what the board printed. Doubles as the streak-eligibility signal:
@@ -164,8 +165,13 @@ def persist_results(cfg, results, puzzle_numbers, ref_date, games, rotation=None
             return f'store: dry run, would write day={day} ({n_scored} scored games)'
         archived = store.write_day(cfg['guild_id'], day, results, points_by_game,
                                    puzzle_numbers, rotation, cfg['scoring'])
-        stats = store.finalize_day(cfg['guild_id'], day, results, points_by_game,
-                                   [g.key for g in games], rotation)
+        try:
+            stats = store.finalize_day(cfg['guild_id'], day, results, points_by_game,
+                                       [g.key for g in games], rotation)
+        finally:
+            # The parse read the aggregates to order the games, and cached
+            # them; the fold has just rewritten them, folded or failed halfway.
+            forget_aggs(cfg['guild_id'])
         return (f'store: day={day} archived={archived} '
                 f'aggs updated={stats["updated"]} skipped={stats["skipped"]}')
     except Exception as e:
@@ -276,9 +282,9 @@ def draw_rotation(cfg, is_test, day, today_day, results):
     repeated test runs leave real rotation state alone (like last_posted_day,
     it only advances on a real run).
     """
-    enabled_keys = [s.key for s in GAME_SPECS if spec_enabled(s, cfg['game_overrides'])]
     prev = cfg['rotation_games'] if cfg['rotation_day'] == day else None
-    rotation = next_rotation(enabled_keys, cfg['rotation_count'], cfg['rotation_mode'],
+    rotation = next_rotation(store.rotation_pool(cfg), cfg['rotation_count'],
+                             cfg['rotation_mode'],
                              cfg['rotation_keep_players'],
                              cfg['rotation_promote_players'], prev, results or {},
                              fixed=store.fixed_games(cfg))
@@ -291,17 +297,18 @@ def draw_rotation(cfg, is_test, day, today_day, results):
 
 
 def stored_rotation(cfg, today_day):
-    """Today's already-drawn list, filtered to the games still enabled, or None
+    """Today's already-drawn list, filtered to the games still counted, or None
     when the stored draw is not today's (or has nothing left in it).
 
     What a tick that did not draw announces: the board's tick at a later post
     hour, and a test run over a day already drawn for real -- the live set
-    rather than an invented one.
+    rather than an invented one. A game taken out of the rotation since keeps
+    its seat until the next draw; one no longer counted can't score, so it goes.
     """
     if cfg['rotation_day'] != today_day:
         return None
-    enabled = {s.key for s in GAME_SPECS if spec_enabled(s, cfg['game_overrides'])}
-    return [k for k in cfg['rotation_games'] if k in enabled] or None
+    counted = set(store.counted_games(cfg))
+    return [k for k in cfg['rotation_games'] if k in counted] or None
 
 
 def reconcile_membership():
@@ -432,7 +439,7 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
         note(f'avatar pool has {len(avatar_pool)} users')
         results, puzzle_numbers = parse_results(
             messages, scored, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-            avatar_hashes=avatar_pool, game_overrides=cfg['game_overrides'],
+            keys=store.counted_games(cfg), guild_id=gid, avatar_hashes=avatar_pool,
         )
         note(f'parsed {sum(len(v) for v in results.values())} game results')
 
@@ -451,7 +458,7 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
         parts.append(drew)
 
     if board_due:
-        games = build_games(puzzle_numbers, cfg['game_overrides'])
+        games = build_games(puzzle_numbers, store.counted_games(cfg))
         # Two independent reasons to hold the write back: a test run must leave
         # the table exactly as it found it, and an open day has no business
         # being archived at all. Reads are unaffected -- gather_streaks below
@@ -466,7 +473,7 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
         components = format_scoreboard_components(results, scored, puzzle_numbers,
                                                   minimum_players=cfg['minimum_players'],
                                                   streaks=streaks,
-                                                  game_overrides=cfg['game_overrides'],
+                                                  counted=store.counted_games(cfg),
                                                   rotation=rotation,
                                                   rotation_off=cfg['rotation_off_mode'],
                                                   names=build_name_map(messages),
@@ -503,7 +510,7 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
         # gets the announcement.
         channel = (test_channel_id if is_test
                    else cfg['output_channel_id'] or cfg['input_channel_id'])
-        todays_games = build_games(compute_puzzle_numbers(today), cfg['game_overrides'])
+        todays_games = build_games(compute_puzzle_numbers(today), store.counted_games(cfg))
         if streaks is None:
             # No board this tick, so no bundle to reuse: build the one the board
             # will build at post hour. It has to be the CLOSED day's bundle, not
@@ -569,8 +576,8 @@ def build_tick(cfg, now_local):
     posts = []
     results, puzzle_numbers = parse_results(
         messages, today, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-        avatar_hashes=avatar_pool, game_overrides=cfg['game_overrides'], posts=posts)
-    games = build_games(puzzle_numbers, cfg['game_overrides'])
+        keys=store.counted_games(cfg), guild_id=gid, avatar_hashes=avatar_pool, posts=posts)
+    games = build_games(puzzle_numbers, store.counted_games(cfg))
     streaks = gather_streaks(gid, today, results, games, cfg['minimum_players'])
     try:
         aggs = guild_aggs(gid)

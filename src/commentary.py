@@ -156,7 +156,7 @@ class Tick:
     close: object        # aware datetime: when results stop counting
     results: dict        # {game_key: {uid: score}} today so far
     posts: list          # (msg, game_key, uid, score) per result matched, oldest first
-    games: list          # built Game list, enabled games only
+    games: list          # built Game list, counted games only
     puzzle_numbers: dict
     rotation: object     # today's key list, or None when unrestricted
     streaks: object      # gather_streaks bundle, or None
@@ -262,7 +262,7 @@ def make_tick(cfg, now, messages, results, puzzle_numbers, posts, streaks, aggs,
     return Tick(
         cfg=cfg, now=now, today=today, day=day, start=start, close=close,
         results=results, posts=list(reversed(posts or ())),
-        games=build_games(puzzle_numbers, cfg['game_overrides']),
+        games=build_games(puzzle_numbers, store.counted_games(cfg)),
         puzzle_numbers=puzzle_numbers,
         rotation=store.current_rotation(cfg, day), streaks=streaks,
         known_players=known, player_aggs=player_aggs or (lambda uid: {}),
@@ -702,7 +702,7 @@ def render_midday(events, tick):
     components = format_scoreboard_components(
         tick.results, tick.today, tick.puzzle_numbers, title=MIDDAY_TITLE,
         minimum_players=cfg['minimum_players'], streaks=tick.streaks,
-        game_overrides=cfg['game_overrides'], rotation=tick.rotation,
+        counted=store.counted_games(cfg), rotation=tick.rotation,
         names=tick.names, scoring=cfg['scoring'], standings_only=True, live=True)
     hint = midday_hint(tick)
     if hint:
@@ -1146,7 +1146,7 @@ TRIGGERS_BY_KEY = {t.key: t for t in TRIGGERS}
 
 def trigger_enabled(trigger, overrides):
     """A trigger's effective state for one guild: its explicit override, else
-    its default -- the same rule game_parser.spec_enabled applies to games."""
+    its default -- the same rule store.game_on applies to each game's settings."""
     return bool((overrides or {}).get(trigger.key, trigger.default))
 
 

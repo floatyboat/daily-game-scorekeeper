@@ -11,7 +11,7 @@ from nacl.signing import VerifyKey
 from game_parser import (
     build_games, compute_puzzle_numbers, format_scoreboard_components,
     make_timestamp_checker, game_sort_key, match_suggestion, GAME_SPECS,
-    spec_enabled, game_link_button, sticky_row_games,
+    game_link_button, sticky_row_games,
     SCORING_PER_GAME, SCORING_OFF, tier_examples, ACED,
     PLACE_EMOJI, BELOW_PODIUM, POOP_MEDAL, NO_SHOW_SCORE, CHAMPION_EMOJI,
 )
@@ -21,8 +21,7 @@ from scoreboard import (
     gather_player_stats, is_sticky_message,
     PLAY_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
     TEXT_CHANNEL_TYPES, PERM_ADMINISTRATOR, PERM_MANAGE_GUILD, MAX_BUTTONS_PER_ROW,
-    MAX_ENABLED_GAMES,
-    MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL, FLAG_IS_COMPONENTS_V2,
+    MAX_PLAY_GAMES, MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL, FLAG_IS_COMPONENTS_V2,
 )
 import setup_panel
 import store
@@ -99,7 +98,7 @@ def fetch_today_results(channel_id, cfg):
     avatar_pool = build_avatar_pool(_session, messages, checker, cfg['guild_id'])
     results, puzzle_numbers = parse_results(
         messages, today, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-        avatar_hashes=avatar_pool, game_overrides=cfg['game_overrides'],
+        keys=store.counted_games(cfg), guild_id=cfg['guild_id'], avatar_hashes=avatar_pool,
     )
     return results, puzzle_numbers, today, rotation, build_name_map(messages)
 
@@ -137,13 +136,13 @@ def build_scoreboard_response(channel_id, guild_id=None, cfg=None):
     cfg = cfg or guild_cfg(guild_id)
     results, puzzle_numbers, today, rotation, names = fetch_today_results(channel_id, cfg)
 
-    streaks = gather_streaks(guild_id, today, results,
-                             build_games(puzzle_numbers, cfg['game_overrides']),
+    counted = store.counted_games(cfg)
+    streaks = gather_streaks(guild_id, today, results, build_games(puzzle_numbers, counted),
                              cfg['minimum_players'])
     components = format_scoreboard_components(
         results, today, puzzle_numbers,
         title="Today's Scores", minimum_players=cfg['minimum_players'], streaks=streaks,
-        game_overrides=cfg['game_overrides'], rotation=rotation,
+        counted=counted, rotation=rotation,
         rotation_off=cfg['rotation_off_mode'], names=names,
         scoring=cfg['scoring'], live=True,
         empty_hint=empty_board_hint(channel_id, cfg),
@@ -246,7 +245,7 @@ def build_stats_response(channel_id, user_id=None, guild_id=None, cfg=None):
 
     bundle = gather_player_stats(
         guild_id, user_id, today, results,
-        build_games(puzzle_numbers, cfg['game_overrides']), cfg['minimum_players'])
+        build_games(puzzle_numbers, store.counted_games(cfg)), cfg['minimum_players'])
     if bundle is None:
         return _ephemeral(STATS_UNAVAILABLE)
     return _ephemeral(format_stats(bundle, today))
@@ -299,18 +298,20 @@ def build_help_text(cfg):
                else 'the scoreboard channel')
     board, sticky = cfg['daily_enabled'], cfg['sticky_enabled']
     if cfg['rotation_enabled']:
-        # More games always in the rotation than seats make it exactly them.
-        n = max(cfg['rotation_count'], len(store.fixed_games(cfg)))
+        # More games always in the rotation than seats make it exactly them,
+        # and a rotation no bigger than its seats scores every game in it.
+        n = max(len(store.fixed_games(cfg)),
+                min(cfg['rotation_count'], len(store.rotation_pool(cfg))))
         places = ['`/play`']
         if cfg['rotation_announce']:
             places.append("the daily Today's games post")
         if sticky and cfg['sticky_games']:
             places.append("the sticky's game buttons")
         rotation = (f"**{n} game{'' if n == 1 else 's'}** score each day (today's "
-                    f"rotation), listed in {_listing(places)}. Every other tracked game "
-                    "still counts toward streaks.")
+                    f"rotation), listed in {_listing(places)}. Every other game still "
+                    "counts toward streaks.")
     else:
-        rotation = "every tracked game scores, every day."
+        rotation = "every game scores, every day."
     start = cfg['hours_after_midnight']
     day = (f"\U0001F550 **The day**: starts at {start:02d}:00 ({cfg['timezone']}) and "
            f"results count for {cfg['time_window_hours']} hours"
@@ -332,9 +333,10 @@ def build_help_text(cfg):
         streaks,
     ]
     # Reactions go on as the sticky pass counts each result, so no sticky, none.
-    if cfg['reactions_enabled'] and sticky:
-        which = (" in today's games" if cfg['reactions_rotation_only']
-                 and cfg['rotation_enabled'] else '')
+    reacting = store.games_with(cfg, store.REACTIONS) if cfg['reactions_enabled'] and sticky else []
+    if reacting:
+        counted = store.counted_games(cfg)
+        which = '' if len(reacting) == len(counted) else f' in {len(reacting)} of the games'
         tiers = dict(tier_examples())
         listed = ', '.join(f'{emoji} {tier}' for tier, emoji in tiers.items())
         lines.append(f"{BELOW_PODIUM} **Reactions**: each result{which} gets where it "
@@ -482,7 +484,7 @@ def log_interaction(body):
 
 
 def unplayed_games(channel_id, cfg, user_id=None, guild_id=None):
-    """Today's tracked games the presser hasn't logged yet, plus the live
+    """Today's /play games the presser hasn't logged yet, plus the live
     results and streak bundle backing them, plus the keys the sticky is
     showing as buttons right now.
 
@@ -490,10 +492,11 @@ def unplayed_games(channel_id, cfg, user_id=None, guild_id=None):
     of the channel. When user_id is known, games that user has already logged
     today are dropped, making the result personal to whoever pressed; with no
     user_id (an unidentifiable presser) every game is returned. results and
-    the gather_streaks() bundle (or None) cover ALL games, so counts and
-    streak numbers reflect the whole server, not just the presser's remainder.
-    games always spans the full enabled list (the /play all:true view); the
-    returned rotation (key list or None) is how the caller narrows it.
+    the gather_streaks() bundle (or None) cover every COUNTED game, so counts
+    and streak numbers reflect the whole server, not just the presser's
+    remainder. games always spans every game the server has on /play (the
+    /play all:true view); the returned rotation (key list or None) is how the
+    caller narrows it.
 
     on_sticky is ranked over every game today offers, deliberately BEFORE the
     presser's filter: it has to name the same set sticky_lambda rendered for
@@ -509,12 +512,13 @@ def unplayed_games(channel_id, cfg, user_id=None, guild_id=None):
         # and no rotation filter, the same fail-open the rest of this takes.
         results, puzzle_numbers = {}, compute_puzzle_numbers(datetime.utcnow())
 
-    games = build_games(puzzle_numbers, cfg['game_overrides'])
-
+    counted = build_games(puzzle_numbers, store.counted_games(cfg))
     streaks = None
     if today is not None:
-        streaks = gather_streaks(guild_id, today, results, games,
+        streaks = gather_streaks(guild_id, today, results, counted,
                                  cfg['minimum_players'])
+    play = set(store.games_with(cfg, store.PLAY))
+    games = [g for g in counted if g.key in play]
 
     rot = None if rotation is None else set(rotation)
     playable = games if rot is None else [g for g in games if g.key in rot]
@@ -527,18 +531,18 @@ def unplayed_games(channel_id, cfg, user_id=None, guild_id=None):
     return games, results, streaks, rotation, on_sticky
 
 
-ALL_PLAYED_MESSAGE = "\U0001F389 You've played every tracked game today!"
+ALL_PLAYED_MESSAGE = "\U0001F389 You've played every game on the list today!"
 STICKY_GAMES_MESSAGE = ("\U0001F389 You've played everything but today's games! "
                         "They're the buttons on the sticky — "
                         "or `/play all:true` for one list")
 
 
 def build_play_response(channel_id, user_id=None, guild_id=None, cfg=None, show_all=False):
-    """Build an ephemeral message with link buttons for tracked games.
+    """Build an ephemeral message with link buttons for the games on /play.
 
     When user_id is known, only games that user hasn't logged today are shown,
     so the Play list is personal to whoever pressed the button. Play is the
-    COMPLEMENT of the sticky's game row -- every enabled game except the ones
+    COMPLEMENT of the sticky's game row -- every game on /play except the ones
     already sitting there as buttons -- so the two surfaces divide the roster
     instead of repeating it, and a guild with the row off (sticky_games 0, the
     default) gets the whole list exactly as before. show_all
@@ -576,15 +580,15 @@ def build_play_response(channel_id, user_id=None, guild_id=None, cfg=None, show_
 
     buttons = [game_link_button(g, game_streaks.get(g.key, 0)) for g in games]
 
-    # The Games form in /setup holds a server to MAX_ENABLED_GAMES, exactly
-    # what fits under the Random row. The one way past it is a default-on GameSpec
+    # The On /play form holds a server to MAX_PLAY_GAMES, exactly what fits
+    # under the Random row. The one way past it is a default-on GameSpec
     # shipping into a server already at the cap, so drop the tail rather than
-    # send a sixth row for Discord to reject -- and say so in the content, since
-    # a game that vanished silently is indistinguishable from one an admin
-    # turned off. The list is in play-count order: what goes is what the server
-    # plays least.
-    hidden = max(0, len(buttons) - MAX_ENABLED_GAMES)
-    buttons = buttons[:MAX_ENABLED_GAMES]
+    # send a payload Discord would reject -- and say so in the text, since a
+    # game that vanished silently is indistinguishable from one an admin took
+    # off. The list is in play-count order: what goes is what the server plays
+    # least.
+    hidden = max(0, len(buttons) - MAX_PLAY_GAMES)
+    buttons = buttons[:MAX_PLAY_GAMES]
 
     action_rows = []
     for i in range(0, len(buttons), MAX_BUTTONS_PER_ROW):
@@ -607,18 +611,20 @@ def build_play_response(channel_id, user_id=None, guild_id=None, cfg=None, show_
         content = "Pick a game to play!"
         if hidden:
             content += (f" (+{hidden} more this list can't fit — "
-                        f"turn some off under Games in `/setup`.)")
+                        f"take some off /play under Games in `/setup`.)")
     elif restricted and sticky_left:
         content = STICKY_GAMES_MESSAGE
     else:
         content = ALL_PLAYED_MESSAGE
 
+    # Components V2, which is what lets the list run past five rows: it counts
+    # every row and button against one cap instead (scoreboard.MAX_PLAY_GAMES).
+    # V2 has no content field, so the line above rides in a text display.
     return {
         "type": 4,
         "data": {
-            "flags": FLAG_EPHEMERAL,
-            "content": content,
-            "components": action_rows,
+            "flags": FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2,
+            "components": [{"type": 10, "content": content}] + action_rows,
         },
     }
 
@@ -814,12 +820,32 @@ def delete_stickies(channel_id):
 
 def setup_reply(cfg, status=(), update=False):
     """The panel as an interaction response: a new ephemeral reply, or with
-    update=True an edit of the panel message the submitted form came from."""
+    update=True an edit of the message the press or the submitted form came
+    from."""
     components = setup_panel.panel(cfg, status)
     if update:
         return {'type': 7, 'data': {'flags': FLAG_IS_COMPONENTS_V2, 'components': components}}
     return {'type': 4, 'data': {'flags': FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2,
                                 'components': components}}
+
+
+def standing(cfg):
+    """The server's gather_streaks bundle across every game, as of today: what
+    orders the game pages most-played first, the order its parse tries them
+    in. None where the store can't serve it, which orders them by title."""
+    tz = ZoneInfo(cfg['timezone'])
+    today = reference_date(datetime.now(tz), tz, cfg['hours_after_midnight'])
+    return gather_streaks(cfg['guild_id'], today, {}, build_games(compute_puzzle_numbers(today)))
+
+
+def games_reply(cfg, page=1, status=(), game=None):
+    """A game page, edited over the message the press or the submitted form
+    came from: page `page`, or with `game` (a key) the page that game is on."""
+    bundle = standing(cfg)
+    if game is not None:
+        page = setup_panel.page_of(game, bundle)
+    return {'type': 7, 'data': {'flags': FLAG_IS_COMPONENTS_V2,
+                                'components': setup_panel.games_page(cfg, bundle, page, status)}}
 
 
 def handle_setup(body, guild_id):
@@ -833,13 +859,26 @@ def handle_setup(body, guild_id):
 
 
 def handle_setup_component(body, guild_id):
-    """A panel's Edit button: that section's form, filled in with what is
-    stored now rather than what the panel showed, which may be minutes old."""
-    key = setup_panel.section_for(body['data']['custom_id'])
-    if key is None:
+    """A /setup button: a form -- a section's (Edit on the panel, or a game
+    page's buttons for several games at once) or a game's own (Settings) --
+    or another page in place of this one (Open, Previous, Next, Back to
+    setup). A form is filled in with what is stored now rather than what the
+    page showed, which may be minutes old."""
+    custom_id = body['data']['custom_id']
+    key = setup_panel.section_for(custom_id)
+    spec = setup_panel.game_for(custom_id)
+    page = setup_panel.page_for(custom_id)
+    if key is None and spec is None and page is None:
         # A menu or button from a panel an earlier deploy drew.
         return _ephemeral('That panel is out of date. Run `/setup` again.')
-    return setup_panel.form(key, guild_cfg(guild_id, strict=True))
+    cfg = guild_cfg(guild_id, strict=True)
+    if key is not None:
+        return setup_panel.form(key, cfg)
+    if spec is not None:
+        return setup_panel.game_form(spec, cfg)
+    if page == setup_panel.PANEL:
+        return setup_reply(cfg, update=True)
+    return games_reply(cfg, page)
 
 
 def modal_values(body):
@@ -886,21 +925,28 @@ def remove_sticky(channel_id):
 
 
 def handle_setup_submit(body, guild_id):
-    """A submitted form: save what changed, then answer with the panel --
-    redrawn in place when the form was opened from one, else as a new reply
-    (the Basics form a fresh server's /setup opened directly)."""
-    key = setup_panel.section_for(body['data']['custom_id'])
-    if key is None:
+    """A submitted form: save what changed, then answer with what it was
+    opened from, redrawn in place -- a game page for a game's own form or one
+    changing several games, else the panel, or a new reply for the Basics
+    form a fresh server's /setup opened directly."""
+    custom_id = body['data']['custom_id']
+    key = setup_panel.section_for(custom_id)
+    spec = setup_panel.game_for(custom_id)
+    if key is None and spec is None:
         return _ephemeral('That form is out of date. Run `/setup` again.')
     cfg = guild_cfg(guild_id, strict=True)
-    updates, problems = setup_panel.read_form(key, modal_values(body), cfg)
-    updates, refused = checked_channels(updates, guild_id)
-    problems += refused
+    if spec is not None:
+        updates, problems = setup_panel.read_game_form(spec, modal_values(body), cfg), []
+    else:
+        updates, problems = setup_panel.read_form(key, modal_values(body), cfg)
+        updates, refused = checked_channels(updates, guild_id)
+        problems += refused
     if updates:
         store.update_config(guild_id, updates)
     # The per-click line logs no form fields, so what a form changed is logged
     # here: it is what "who set this?" gets answered from.
-    print(json.dumps({'event': 'setup_saved', 'guild': guild_id, 'section': key,
+    print(json.dumps({'event': 'setup_saved', 'guild': guild_id,
+                      'section': key or f'game:{spec.key}',
                       'changed': updates, 'problems': problems}))
     status = setup_panel.status_lines(cfg, updates, problems)
     if cfg['sticky_enabled'] and updates.get('sticky_enabled') is False:
@@ -908,7 +954,12 @@ def handle_setup_submit(body, guild_id):
     # The write applied to the config already held rather than re-read:
     # get_item is eventually consistent, so a read this soon after the write
     # could miss it and show the admin the settings they just changed.
-    return setup_reply({**cfg, **updates}, status, update=bool(body.get('message')))
+    saved = {**cfg, **updates}
+    if spec is not None:
+        return games_reply(saved, status=status, game=spec.key)
+    if key in setup_panel.GAME_FORM_KEYS:
+        return games_reply(saved, status=status)
+    return setup_reply(saved, status, update=bool(body.get('message')))
 
 
 # --- /suggest (a game we don't track yet -> the dev channel) -------------------
@@ -995,16 +1046,14 @@ def suggestion_message(name, url, score, body):
 
 def already_tracked(spec, guild_id):
     """Reply for a suggestion naming a game GAME_SPECS already covers, including
-    the case worth acting on: supported, but switched off in this server."""
-    if spec_enabled(spec, guild_cfg(guild_id)['game_overrides']):
-        return _ephemeral(f'{spec.emoji} **{spec.title}** is already tracked here — '
+    the case worth acting on: supported, but not counted in this server."""
+    if spec.key in store.counted_games(guild_cfg(guild_id)):
+        return _ephemeral(f'{spec.emoji} **{spec.title}** is already counted here — '
                           'post your result in the scores channel and it lands on '
                           "today's board.")
-    # A DM has no server to have turned it off, so it is seeing the coded default.
-    where = 'in this server' if guild_id else 'by default'
-    return _ephemeral(f'{spec.emoji} **{spec.title}** is already supported but turned '
-                      f'off {where} — an admin can switch it back on under Games in '
-                      '`/setup`.')
+    return _ephemeral(f'{spec.emoji} **{spec.title}** is already supported but not '
+                      'counted in this server — an admin can count it again under Games '
+                      'in `/setup`.')
 
 
 def keep_suggestion(body, name, url, score):

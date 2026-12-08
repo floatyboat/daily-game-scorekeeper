@@ -20,10 +20,10 @@ By default, the app picks a rotation of games for the day for users to compete i
 | **Daily scoreboard** | Posted and pinned to the output channel once a day at the server's chosen hour: every game, ranked scores, a points summary, and the server's streaks. |
 | **Today's games** | Posted at the server's day start while rotation is on (the default): the rotating subset of games that scores today, as play links. Lands right under the board when the board posts at that same hour. Servers that would rather not have a second daily message can switch just this post off. |
 | **Now Playing sticky** | One message kept at the bottom of the input channel: how much the server has played today, the 🏆 champion (whoever took the 👑 on the last board, with how many in a row), today's games as play buttons, the server streak in its heading, and **Play**, **Scores** and **Yesterday** underneath. |
-| **Reactions** | Within a minute of a result being posted, the bot reacts to it with how it went (💯 aced, 😎 great, 🙂 good, 😬 rough, 💩 poop) and where it placed in that game at that moment (🥇 🥈 🥉, 👍 below third, nothing for the first to post). Great, good and rough are set per game; untick **Reactions** in `/setup` to switch them off. |
-| **`/play`** | A private list of games as buttons, linking straight to each puzzle, ordered by what the server is actually playing. It lists everything *except* the games already on the sticky, so the two don't repeat; **`/play all:true`** puts the whole roster in one list. |
+| **Reactions** | Within a minute of a result being posted, the bot reacts to it with how it went (💯 aced, 😎 great, 🙂 good, 😬 rough, 💩 poop) and where it placed in that game at that moment (🥇 🥈 🥉, 👍 below third, nothing for the first to post). Great, good and rough are set per game; switch reactions off for one game on its **Settings** under Games in `/setup`, or for every game under Basics. |
+| **`/play`** | A private list of games as buttons, linking straight to each puzzle, ordered by what the server is actually playing: every game the server has **On /play** *except* the ones already on the sticky, so the two don't repeat; **`/play all:true`** puts them all in one list. |
 | **`/stats`** | A private view of your own streaks — overall, then game by game. Every streak on the board belongs to the server; this is where yours are. |
-| **`/suggest`** | Anyone can propose a game the bot doesn't track yet. |
+| **`/suggest`** | Anyone can propose a game the bot doesn't support yet. |
 | **`/setup`** | Where admins configure the server (needs **Manage Server**). |
 
 Players do nothing special — they paste their result into the input channel as usual
@@ -31,7 +31,7 @@ and the bot picks it up.
 
 ## Games supported
 
-| Game | Link | Tracked by default |
+| Game | Link | In the rotation and on `/play` by default |
 |---|---|---|
 | Bandle | https://bandle.app/daily | yes |
 | Chainle | https://chainle.io | yes |
@@ -49,7 +49,6 @@ and the bot picks it up.
 | Globle | https://globle.org | no |
 | Krillion | https://krillion.io | yes |
 | MapTap | https://maptap.gg | yes |
-| MapTap Challenge | https://maptap.gg/adventures?gametype=challenge | no |
 | Minute Cryptic | https://www.minutecryptic.com | yes |
 | Perceptle | https://perceptle.com | yes |
 | Pips | https://www.nytimes.com/games/pips | yes |
@@ -62,8 +61,10 @@ and the bot picks it up.
 | Wordle | https://www.nytimes.com/games/wordle | yes |
 | Worldle | https://worldlegame.io | no |
 
-Every game can be flipped either way per server under **Games** in `/setup` — the column
-above is only what a server gets before anyone touches that menu.
+Every server counts every game from the start: a result for any of them lands on the
+board, builds streaks and gets its reactions. The column above is only where a game
+starts out in the rotation and on `/play`, and each of a game's settings can be changed
+per server under **Games** in `/setup`.
 
 Wordle counts pasted share text everywhere. Results the official Wordle Discord bot posts
 as *images* are included — see
@@ -142,13 +143,25 @@ one long form. Defaults in parentheses.
   Pausing the daily board stops the daily post, and the sticky drops its Yesterday link
   while it's paused, since whatever board is still in the channel is stale. Today's games
   keep being drawn and announced — pausing the board doesn't pause the rotation.
-- **Games** — tick the games this server tracks, up to 20 at once (as many as the Play
-  list has room for). **Always in the rotation** (none by default) keeps the games ticked
-  there in every day's rotation however many people play them: the fix for a small
-  server whose players all stick to one game, which the swap draw would otherwise only
-  score on days a random pick lands on it. Each takes one of the **Games scored each
-  day**; tick that many or more and the rotation is just those games. A change takes
-  effect at the next day start.
+- **Games** — every game, most-played first, ten or so to a page, each with a **Settings**
+  button for that game's own form:
+  - **Rotation** — *out of the rotation* (counted and shown, never worth points), *in the
+    rotation* (one of the games each day's draw picks from), or *always in the rotation*:
+    kept in every day's rotation however many people play it, the fix for a small server
+    whose players all stick to one game, which the swap draw would otherwise only score
+    on days a random pick lands on it. Each always-in game takes one of the **Games scored
+    each day**; set that many or more and the rotation is just those games. A change takes
+    effect at the next day start. With the rotation off, every counted game scores.
+  - **Counted** (on) — read from the scores channel, onto the board and into streaks. Off
+    ignores the game completely, and its other settings wait until it's counted again.
+  - **On /play** (the games marked above) — listed in `/play` and on the sticky.
+  - **Reactions** (on) — whether its results get reactions, while Reactions is on under
+    Basics.
+  - **Strip link previews** (on) — takes the preview card off each posted result;
+    switching it off doesn't restore previews already stripped. Needs **Manage Messages**.
+
+  Three buttons under each page change one pair of those across every game at once:
+  **Counted & /play**, **Rotation**, and **Reactions & previews**.
 - **Schedule** — **Day starts at** (`00:00`) is when a scoring day rolls over, **Board
   posts at** (the day start) is the local hour the board posts, and **Results count for**
   (`24 hours`) is how long submissions stay open each day. Example: `America/New_York`,
@@ -188,17 +201,15 @@ one long form. Defaults in parentheses.
   what `/play` leaves out. **Show the champion** (on) names whoever took the 👑 on the last
   board under the day's counts, with how many boards in a row once they've won two —
   `🏆 @name (3 in a row)` — until the next board crowns someone; it shows nothing while the
-  board is paused. **Strip link previews** (on) takes the preview card off each
-  posted result; switching it off doesn't restore previews already stripped. **Delete the
-  Wordle recap** (off) removes the Wordle app's daily "here are yesterday's results"
-  recap, which the bot's own board and streaks already cover, and which pings the players
-  it names; the finished-grid message scores are read from is never touched. Both need
-  **Manage Messages**. **React to rotation games only** (off) limits reactions to today's
-  rotation games while the rotation is on. Reactions (on by default, switched off under
-  Basics) react to each result as it's counted: how it went, against per-game
-  great/good/rough lines, and where it placed in that game when it was posted. They need
-  **Add Reactions**. All of this happens as the sticky counts each result, so none of it
-  runs while the sticky is off — and switching the sticky off deletes the one in the
+  board is paused. **Delete the Wordle recap** (off) removes the Wordle app's daily "here
+  are yesterday's results" recap, which the bot's own board and streaks already cover,
+  and which pings the players it names; the finished-grid message scores are read from is
+  never touched. It needs **Manage Messages**. Reactions (on by default: off for every
+  game under Basics, or for one game under Games) react to each result as it's counted:
+  how it went, against per-game great/good/rough lines, and where it placed in that game
+  when it was posted. They need **Add Reactions**. Link stripping (per game, under Games),
+  the recap cleanup and reactions all happen as the sticky counts each result, so none of
+  them runs while the sticky is off — and switching the sticky off deletes the one in the
   channel.
 - **Commentary** — which kinds of message post between the boards, and when: **Midday
   standings at** (`13:00`; a day nobody has scored by then gets none), **Last call** (`3`
@@ -208,14 +219,14 @@ one long form. Defaults in parentheses.
 ## Suggesting a game
 
 `/suggest` is open to everyone: a form taking a game name, an optional link, and a
-pasted result from a game the bot doesn't track yet. The bot forwards it — paste kept
+pasted result from a game the bot doesn't support yet. The bot forwards it — paste kept
 verbatim, mentions defused, link un-embedded — to the operator's dev channel, where it
 becomes a candidate for a new game. The suggestion is also kept, so if the game is added
 the operator can thank whoever suggested it, in the server they suggested it from.
 
 Suggestions naming a game that is already supported are answered on the spot instead of
-forwarded, including the case worth acting on: *supported, but turned off in this
-server — an admin can switch it back on under Games in `/setup`*. If the operator hasn't
+forwarded, including the case worth acting on: *supported, but not counted in this
+server — an admin can count it again under Games in `/setup`*. If the operator hasn't
 configured a dev channel, the command still answers, saying it has nowhere to send them.
 
 ## Wordle image results
@@ -389,9 +400,9 @@ dotenv run -- python3 tools/broadcast.py -m "back in an hour" --guild 818... --s
 
 **Preview is the default**; nothing is posted without `--send`. `--game` finds its
 recipients among the suggestions the bot keeps, matched to the game the same way `/suggest`
-recognises a game it already tracks. The note mentions the people who asked, carries a play
-button, and reads off that server's own setting — *an admin can turn it on under Games
-in `/setup`*, or that it's already on. Thanked suggestions are stamped, so a re-run skips
+recognises a game it already supports. The note mentions the people who asked, carries a
+play button, and reads off that server's own setting — *an admin can count it under Games
+in `/setup`*, or that it's already counted. Thanked suggestions are stamped, so a re-run skips
 them (`--again` resends). A game nobody suggested has nobody to thank; `-m`/`--file` send
 free text to every server, or only `--guild`. Messages land in each server's output channel
 (`--channel input` for the sticky's), with embeds suppressed and nobody pinged but the
@@ -399,20 +410,21 @@ people being thanked.
 
 ## Changing a game's default
 
-The Games form stores only the games a server has switched, so flipping a game's
-`disabled` flag reaches every server that never switched that game — including servers
-that picked their own games. To leave those where they stand, hold them first, while the
-code still carries the old default:
+A game's `disabled` flag is where it starts out in the rotation and on `/play` (every game
+is counted regardless). Each of those settings stores only the games a server has chosen
+for, so flipping the flag reaches every server that never chose for that game — including
+servers that picked their own games. To leave those where they stand, hold them first,
+while the code still carries the old default:
 
 ```bash
 dotenv run -- python3 tools/hold_game_default.py seldom           # preview, writes nothing
 dotenv run -- python3 tools/hold_game_default.py seldom --write
 ```
 
-Each server with any Games choice, and none for this game, gets what it already tracks
-written in as an explicit choice, so nothing changes until the flip deploys — and then
-the flip reaches only servers on the defaults. A later Games save keeps the held value,
-since a save records only the games it switches.
+For each of the two settings, each server with any choice in it, and none for this game,
+gets where the game already stands written in as an explicit choice, so nothing changes
+until the flip deploys — and then the flip reaches only servers on the defaults. A later
+save keeps the held value, since a save records only the choices it changes.
 
 ---
 
