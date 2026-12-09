@@ -103,7 +103,7 @@ def streak_bundle(aggs, day, results, games, minimum_players, players_30d):
 
 def bot_message(now, channel_id, content='', components=None, board=False):
     """A stand-in for a message the bot would have posted in channel_id, for the
-    quiet gate (which reads only the sticky's channel)."""
+    quiet gate, which reads the channel a post would go to."""
     msg = {'id': f'sim-{int(now.timestamp())}-{len(content)}', 'channel_id': channel_id,
            'author': {'id': BOT_ID, 'bot': True, 'username': 'scoreboard'},
            'timestamp': now.astimezone(UTC).isoformat(),
@@ -226,7 +226,7 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
                 state = {'announced': sorted(set(state['announced']) | set(post.event_ids))}
             reason = commentary.blocked(tick)
             if not post and reason and reason != 'outside the window':
-                would = commentary.evaluate(replace(tick, unanswered=[], board_posted=True),
+                would = commentary.evaluate(replace(tick, unanswered={}, board_posted=True),
                                             cadence)
                 if would and (cadence, tuple(would.event_ids)) not in held_seen:
                     held_seen.add((cadence, tuple(would.event_ids)))
@@ -240,7 +240,7 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
                             if child.get('type') == 10:
                                 for line in child['content'].split('\n'):
                                     print(f"                  {pretty(line, names)}")
-                    visible.insert(0, bot_message(minute, tick.channel, '', post.components))
+                    visible.insert(0, bot_message(minute, post.channel, '', post.components))
                 else:
                     log(minute, cadence.upper(), f"{post.kind} ({loudness(post, names)})"
                                                  f"{replying(post, visible, names, tz)}")
@@ -250,7 +250,7 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
                                for b in row.get('components', [])]
                     if buttons:
                         print(f"                  [buttons: {' | '.join(buttons)}]")
-                    visible.insert(0, bot_message(minute, tick.channel, post.content))
+                    visible.insert(0, bot_message(minute, post.channel, post.content))
         minute += timedelta(minutes=1)
         if minute > now_real >= minute - timedelta(minutes=1):
             log(now_real, 'NOW', 'the day is still open; what follows assumes nobody else posts')

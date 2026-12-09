@@ -341,7 +341,8 @@ def update_sticky(channel_id, channel_messages, results, server_streak=0,
 def run_commentary(cfg, now_local, day, messages, results, puzzle_numbers, posts,
                    streaks, force):
     """One STICKY-cadence commentary pass over what run_guild has already
-    parsed (commentary.py decides; this is the I/O around it), posting in the
+    parsed (commentary.py decides; this is the I/O around it), posting where
+    the post says: a reply beside the result it answers, anything else in the
     sticky's channel. Test runs (force) read the real state but record
     nothing. Returns a note, and the message it posted or None."""
     gid = cfg['guild_id']
@@ -358,7 +359,7 @@ def run_commentary(cfg, now_local, day, messages, results, puzzle_numbers, posts
     # record that raises here therefore also stops the post.
     if not force:
         store.record_commentary(gid, day, post.event_ids)
-    sent = send_commentary(_session, store.sticky_channel(cfg), post)
+    sent = send_commentary(_session, post.channel, post)
     return f'commentary: posted {post.kind}', sent
 
 
@@ -456,8 +457,6 @@ def run_guild(cfg, force=False):
     by_channel = fetch_channels(_session, channels, limit=200)
     recaps_deleted = delete_recaps(by_channel) if cfg['delete_wordle_recap'] else 0
     messages = merged(by_channel)
-    # The sticky's channel alone, which is all update_sticky settles.
-    sticky_messages = by_channel.get(sticky, [])
 
     avatar_pool = build_avatar_pool(_session, messages, checker, cfg['guild_id'])
 
@@ -510,9 +509,10 @@ def run_guild(cfg, force=False):
                                         puzzle_numbers, posts, streaks, force)
             notes.append(said)
             if sent:
-                # Where update_sticky looks, so it sees the channel as it now is
-                # and settles the sticky beneath the post in this same pass.
-                sticky_messages.insert(0, sent)
+                # At the head of its channel's messages, so the passes below see
+                # the channels as they now are: the sticky settles beneath a post
+                # in its own, and the probe takes a reply elsewhere as the newest.
+                by_channel.setdefault(sent['channel_id'], []).insert(0, sent)
         except Exception as e:
             traceback.print_exc()
             notes.append(f'commentary FAILED {type(e).__name__}: {e}')
@@ -527,7 +527,7 @@ def run_guild(cfg, force=False):
     posted_yesterday = (cfg['last_posted_day'] or '') >= store.prev_day_str(today_day)
     yesterday_url = (board_link(board, by_channel.get(board, ()))
                      if cfg['daily_enabled'] and (force or posted_yesterday) else None)
-    action = update_sticky(sticky, sticky_messages, results, server_streak,
+    action = update_sticky(sticky, by_channel.get(sticky, []), results, server_streak,
                            yesterday_url=yesterday_url,
                            game_buttons=game_buttons,
                            crown=current_crown(cfg, today_day))

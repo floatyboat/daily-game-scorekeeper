@@ -228,12 +228,13 @@ CONFIG_FIELDS = [
     # form by /setup itself, since nothing else it could set would post.
     ConfigField(BOARD_CHANNEL, section='basics', label='Board channel',
                 describe='Where the daily board posts. Results posted here count too.'),
-    # Read like the board channel and the sticky's, and reacted in, but never
-    # posted in: a server's posts stay in the channels it picked for them.
+    # Read like the board channel and the sticky's, and reacted in, but posted
+    # in only to answer a result there: the board, the sticky and the rest of
+    # the commentary stay in the channels picked for them.
     ConfigField(EXTRA_INPUTS, default=(), coerce=_strings, section='basics',
                 label='More scores channels',
-                describe='Other channels results count from. The bot reacts in them but never '
-                         f'posts there. Up to {MAX_EXTRA_INPUTS}'),
+                describe='Other channels results count from. The bot reacts and replies to '
+                         f'results there. Up to {MAX_EXTRA_INPUTS}'),
     ConfigField('timezone', default='UTC', section='basics', label='Timezone',
                 describe='IANA name, e.g. America/New_York'),
     # The feature switches. Each feature's tuning has a section of its own, so
