@@ -60,20 +60,15 @@ TEXT_CHANNEL_TYPES = (0, 5)   # guild text, announcement
 PERM_ADMINISTRATOR = 0x8
 PERM_MANAGE_GUILD = 0x20
 
-# What the bot has to hold in each channel it is pointed at (store.CHANNEL_FIELDS).
-# Every one of them is read for results; the board channel and the sticky's are
-# posted in as well (the board, the sticky, the commentary), and the extra
-# scores channels never are. /setup refuses a channel short of these, and the
-# daily lambda names what the board channel lacks when it refuses a post.
+# What the bot has to hold in every channel it is pointed at (store.CHANNEL_FIELDS):
+# each is read for results and posted in -- the board, the sticky and the
+# commentary, or in an extra scores channel the replies to results posted
+# there. /setup refuses a channel short of these, and the daily lambda names
+# what the board channel lacks when it refuses a post.
 PERM_VIEW_CHANNEL = 0x400
 PERM_SEND_MESSAGES = 0x800
 PERM_READ_MESSAGE_HISTORY = 0x10000
-_READ = PERM_VIEW_CHANNEL | PERM_READ_MESSAGE_HISTORY
-CHANNEL_NEEDS = {
-    store.BOARD_CHANNEL: _READ | PERM_SEND_MESSAGES,
-    store.STICKY_CHANNEL: _READ | PERM_SEND_MESSAGES,
-    store.EXTRA_INPUTS: _READ,
-}
+CHANNEL_NEEDS = PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES | PERM_READ_MESSAGE_HISTORY
 # Each of those by the name Discord's channel settings give it, in their order.
 PERMISSION_NAMES = {
     PERM_VIEW_CHANNEL: 'View Channel',

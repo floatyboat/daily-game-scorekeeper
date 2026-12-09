@@ -773,9 +773,9 @@ def access_problem(channel_id, missing):
             "in that channel's permissions, then pick it again.")
 
 
-def resolve_channel(channel_id, guild_id, needs, standing):
+def resolve_channel(channel_id, guild_id, standing):
     """(channel, None) when channel_id is a text channel of this guild in which
-    the bot holds every permission in `needs` (CHANNEL_NEEDS), else (None,
+    the bot holds every permission CHANNEL_NEEDS names, else (None,
     user-facing error). This is the real gate: a channel the bot can't read
     can't be parsed, and one it can't send in can't be posted to, so refuse it
     now with instructions instead of silently going dark later.
@@ -783,7 +783,7 @@ def resolve_channel(channel_id, guild_id, needs, standing):
     standing is the bot's (member, roles) in the guild (scoreboard.bot_standing),
     read once for every channel a save checks, or None when that read failed.
     A channel the bot can't see answers nothing about the rest, so its
-    instructions name all of `needs`. Without its standing, a channel the bot
+    instructions name all of them. Without its standing, a channel the bot
     can see passes on sight alone: the check never blocks setup on Discord's
     account, and the daily lambda still names what a board channel refuses.
     """
@@ -792,13 +792,13 @@ def resolve_channel(channel_id, guild_id, needs, standing):
     except Exception:
         return None, "Couldn't reach Discord to check that channel — try again."
     if not r.ok:
-        return None, access_problem(channel_id, needs)
+        return None, access_problem(channel_id, CHANNEL_NEEDS)
     ch = r.json()
     if str(ch.get('guild_id')) != str(guild_id):
         return None, 'That channel belongs to a different server.'
     if ch.get('type') not in TEXT_CHANNEL_TYPES:
         return None, 'Pick a text or announcement channel.'
-    missing = missing_permissions(ch, needs, *standing) if standing else 0
+    missing = missing_permissions(ch, CHANNEL_NEEDS, *standing) if standing else 0
     if missing:
         return None, access_problem(channel_id, missing)
     return ch, None
@@ -901,18 +901,14 @@ def checked_channels(updates, guild_id, cfg):
     """`updates` minus any channel the bot can't use, and the reason for each.
 
     Only a channel the form adds is checked: one already stored passed when it
-    was picked. A channel is held to what every field it is being added to
-    needs there (CHANNEL_NEEDS), and the bot's standing in the guild is read
-    once for all of them, which keeps a save that adds several inside
-    Discord's 3-second answer. A refused channel leaves its field as stored,
-    or for the extra scores channels, leaves the list without it.
+    was picked. The bot's standing in the guild is read once for all of them,
+    which keeps a save that adds several inside Discord's 3-second answer. A
+    refused channel leaves its field as stored, or for the extra scores
+    channels, leaves the list without it.
     """
-    adding = {}   # channel id -> what it is being picked for needs there
-    for field in store.CHANNEL_FIELDS:
-        stored = set(store.channel_ids(cfg[field]))
-        for cid in store.channel_ids(updates.get(field)):
-            if cid not in stored:
-                adding[cid] = adding.get(cid, 0) | CHANNEL_NEEDS[field]
+    adding = list(dict.fromkeys(
+        cid for field in store.CHANNEL_FIELDS for cid in store.channel_ids(updates.get(field))
+        if cid not in store.channel_ids(cfg[field])))
     if not adding:
         return updates, []
     try:
@@ -921,8 +917,8 @@ def checked_channels(updates, guild_id, cfg):
         print(f'setup: permission checks skipped -- {type(e).__name__}: {e}')
         standing = None
     problems, refused = [], set()
-    for cid, needs in adding.items():
-        _, err = resolve_channel(cid, guild_id, needs, standing)
+    for cid in adding:
+        _, err = resolve_channel(cid, guild_id, standing)
         if err:
             problems.append(err)
             refused.add(cid)

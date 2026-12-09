@@ -37,16 +37,17 @@ Kinds:
           milestones, ties). They ride under whatever body posts, or post on
           their own when no body is due.
 
-Where: every post goes to the sticky's channel (store.sticky_channel), the
-board channel unless the server gave the sticky one of its own. The extra
-scores channels are read, never posted in.
+Where: a post that answers a result goes out in that result's channel,
+whichever of the scores channels it was posted in, since a Discord reply can't
+cross channels; every other post goes to the commentary's own channel, the
+sticky's (store.sticky_channel), the board channel unless the server gave the
+sticky one of its own. So the extra scores channels hear only replies.
 
-Replies: an event can name the message it answers (`reply_to`), and its post
-then goes out as a Discord reply to that message: a welcome answers the
-newcomer's first result, a streak milestone the result that reached it. A
-reply can't cross channels, so a result posted in another scores channel is
-answered by a plain post naming its player (Tick.answerable). A lead line
-answers nothing (see detect_lead).
+Replies: an event can name the message it answers (`reply_to`, with its
+`channel`; see answering), and its post then goes out as a Discord reply to
+that message: a welcome answers the newcomer's first result, a streak
+milestone the result that reached it. A lead line answers nothing (see
+detect_lead).
 A post replies to one message or to none, and the first event decides which:
 an event that does not fit waits for a later pass (compose).
 
@@ -62,8 +63,8 @@ it never goes out silent.
 
 Two rules gate every kind, whatever its cadence (see blocked): nothing posts
 before the day's board has (the morning board opens the conversation), and a
-quiet rule over the bot's own messages since anyone else last spoke -- the
-sticky aside. How much of that holds a kind back is its `waits`: ANY (the
+quiet rule over the bot's own messages since anyone else last spoke in the
+channel the post would go to -- the sticky aside. How much of that holds a kind back is its `waits`: ANY (the
 default) waits while there is any of it, so the bot never stacks two messages
 in a row; OWN (the nudge) waits only while one of them is its own kind, so no
 other post holds a nudge back but two nudges never stack; NEVER (the midday
@@ -171,8 +172,8 @@ class Tick:
     names: dict          # {uid: display name}, the board's mention fallback
     state: dict          # {'announced': [event ids that have gone out today]}
     board_posted: bool   # the board covering yesterday has gone out (or there is none)
-    channel: str         # where the posts go: the sticky's channel
-    unanswered: list     # the bot's own messages there since anyone else spoke, newest first
+    channel: str         # the commentary's own channel (the sticky's): where a post goes unless it replies
+    unanswered: dict     # {channel: the bot's own messages there since anyone else spoke, newest first}
 
     @property
     def hour(self):
@@ -196,12 +197,6 @@ class Tick:
         for msg, _, uid, _ in self.posts:
             first.setdefault(uid, msg)
         return first
-
-    def answerable(self, msg):
-        """msg's id when a post can answer it as a reply, or None: Discord
-        replies only within a channel, so a result posted in another scores
-        channel than the one the posts go to gets a plain post instead."""
-        return msg['id'] if msg.get('channel_id') == self.channel else None
 
     @cached_property
     def scored(self):
@@ -262,8 +257,8 @@ def make_tick(cfg, now, messages, results, puzzle_numbers, posts, streaks, aggs,
     the day arithmetic, the roster off the aggregate partition, and the two
     gate flags, so both passes build exactly the same view of the day.
     messages are every scores channel's, merged, and posts arrive newest first,
-    as parse_results fills them. The quiet rule reads only the channel the
-    posts go to: talk elsewhere doesn't answer the bot there."""
+    as parse_results fills them. The quiet rule is kept per channel, since a
+    post is held back only by the bot's own talking where it would land."""
     tz = now.tzinfo
     today = reference_date(now, tz, cfg['hours_after_midnight'])
     day = store.day_str(today)
@@ -274,7 +269,9 @@ def make_tick(cfg, now, messages, results, puzzle_numbers, posts, streaks, aggs,
              for uid in (item.get('players') or ())}
     board_posted = (not cfg['daily_enabled']
                     or (cfg['last_posted_day'] or '') >= store.prev_day_str(day))
-    channel = store.sticky_channel(cfg)
+    by_channel = {}
+    for msg in messages:
+        by_channel.setdefault(msg.get('channel_id'), []).append(msg)
     return Tick(
         cfg=cfg, now=now, today=today, day=day, start=start, close=close,
         results=results, posts=list(reversed(posts or ())),
@@ -283,9 +280,8 @@ def make_tick(cfg, now, messages, results, puzzle_numbers, posts, streaks, aggs,
         rotation=store.current_rotation(cfg, day), streaks=streaks,
         known_players=known, player_aggs=player_aggs or (lambda uid: {}),
         names=build_name_map(messages), state=state or {},
-        board_posted=board_posted, channel=channel,
-        unanswered=unanswered_posts([m for m in messages if m.get('channel_id') == channel],
-                                    bot_id))
+        board_posted=board_posted, channel=store.sticky_channel(cfg),
+        unanswered={cid: unanswered_posts(msgs, bot_id) for cid, msgs in by_channel.items()})
 
 
 @dataclass
@@ -309,6 +305,7 @@ class Post:
     board: bool = False
     notify: str = SILENT                            # SILENT, NOTIFY or PING
     reply_to: str = None                            # the message it answers, if any
+    channel: str = None                             # where it goes: that message's channel, else the commentary's own
 
 
 @dataclass(frozen=True)
@@ -764,6 +761,13 @@ def sample_midday(tick):
     return [{'id': 'midday'}]
 
 
+def answering(msg):
+    """The fields of an event that answers `msg`: the message, and the channel
+    the reply goes out in, which has to be the message's own -- a Discord reply
+    can't cross channels -- whichever scores channel it was posted in."""
+    return {'reply_to': msg['id'], 'channel': msg.get('channel_id')}
+
+
 # --- First result ever ------------------------------------------------------------
 
 def detect_first_play(tick):
@@ -772,7 +776,7 @@ def detect_first_play(tick):
     # Until yesterday is folded, someone who started yesterday still looks new.
     if not folded_through_yesterday(tick):
         return []
-    return [{'id': f'first:{uid}', 'uid': uid, 'reply_to': tick.answerable(msg)}
+    return [{'id': f'first:{uid}', 'uid': uid, **answering(msg)}
             for uid, msg in tick.first_posts.items() if uid not in tick.known_players]
 
 
@@ -1013,7 +1017,7 @@ def detect_streak(tick):
             n = store.display_streak(aggs.get(sk), tick.day, True)
             if is_milestone(n):
                 events.append({'id': f"streak:{uid}:{streak or 'day'}", 'uid': uid,
-                               'game': streak, 'n': n, 'reply_to': tick.answerable(msg),
+                               'game': streak, 'n': n, **answering(msg),
                                'shared': len(holders[msg['id']]) > 1})
     return events
 
@@ -1040,9 +1044,7 @@ def render_streak(events, tick):
     """One line per player, naming every milestone their result reached, the
     day streak first, then a gray pointer at /stats. "You're" when the message
     answered is theirs alone, their name when it is a shared grid, where "you"
-    could be anyone in it, or when the line answers no message at all (a
-    result in another scores channel). From STREAK_WOW days on, the line
-    opens with "Wow!".
+    could be anyone in it. From STREAK_WOW days on, the line opens with "Wow!".
 
     A day streak as long as a game streak the same result reached is left
     out: they played that game on every day of it, so it would say the same
@@ -1056,8 +1058,7 @@ def render_streak(events, tick):
         streaks = sorted((e for e in streaks if e['game'] or e['n'] not in game_lengths),
                          key=lambda e: (e['game'] is not None, -e['n']))
         wow = 'Wow! ' if max(e['n'] for e in streaks) >= STREAK_WOW else ''
-        named = any(e.get('shared') or not e.get('reply_to') for e in streaks)
-        who = f'{mention(uid)} is' if named else "You're"
+        who = f'{mention(uid)} is' if any(e.get('shared') for e in streaks) else "You're"
         phrases = and_list([streak_phrase(tick, e) for e in streaks])
         lines.append(f'{wow}{who} on {phrases}! Keep it up!')
     lines.append('-# `/stats` shows all your streaks')
@@ -1183,22 +1184,35 @@ def enabled_triggers(cfg, cadence=None):
 
 # --- The engine -----------------------------------------------------------------
 
-def blocked(tick, trigger=None):
-    """Why `trigger` (or, with none given, anything at all) may not post this
-    pass, or None. Both cadences. The window and the board are absolute; the
-    quiet rule is each kind's own (Trigger.waits), and with no trigger given
-    it is the strictest, ANY."""
+def closed(tick):
+    """Why nothing at all may post this pass, or None: the window, and the board
+    that opens each day's conversation. Both cadences, every kind."""
     if not tick.start + LEAD_IN <= tick.now < tick.close:
         return 'outside the window'
     if not tick.board_posted:
         return 'board not posted yet'
+    return None
+
+
+def held(tick, trigger=None, channel=None):
+    """Why `trigger` may not post in `channel` (the commentary's own, unless
+    given) under the quiet rule, or None: the kind's own Trigger.waits over the
+    bot's unanswered messages there, and with no trigger given the strictest,
+    ANY."""
+    unanswered = tick.unanswered.get(channel or tick.channel, ())
     waits = trigger.waits if trigger else ANY
-    if waits == ANY and tick.unanswered:
+    if waits == ANY and unanswered:
         return 'the bot posted last'
     if waits == OWN and any((m.get('content') or '').startswith(trigger.headings)
-                            for m in tick.unanswered):
+                            for m in unanswered):
         return f'the last {trigger.key} is unanswered'
     return None
+
+
+def blocked(tick, trigger=None, channel=None):
+    """Why `trigger` (or, with none given, anything at all) may not post in
+    `channel` this pass, or None: closed, else held."""
+    return closed(tick) or held(tick, trigger, channel)
 
 
 def button_rows(buttons):
@@ -1209,13 +1223,22 @@ def button_rows(buttons):
 
 def evaluate(tick, cadence):
     """The one post this pass should make, or None. Pure: nothing is marked
-    announced until the caller records the post."""
+    announced until the caller records the post.
+
+    The quiet rule is applied event by event, after detection, because an
+    event's post lands in the channel of the result it answers, which only the
+    event knows (see answering). The window and the board still close the
+    pass before anything is detected, which is what keeps the kinds that read
+    every player's partition from reading them out of hours."""
+    if closed(tick):
+        return None
     announced = set(tick.state.get('announced') or ())
     found = []
     for trigger in enabled_triggers(tick.cfg, cadence):
-        if blocked(tick, trigger) or (trigger.once and trigger.key in announced):
+        if trigger.once and trigger.key in announced:
             continue
-        events = [e for e in trigger.detect(tick) if e['id'] not in announced]
+        events = [e for e in trigger.detect(tick)
+                  if e['id'] not in announced and not held(tick, trigger, e.get('channel'))]
         if events:
             found.append((trigger, events))
     if not found:
@@ -1264,7 +1287,7 @@ def compose(found, tick):
     flavors = [(t, ev, t.render(ev, tick)) for t, ev in found if t.kind == FLAVOR]
     lines = [line for _, _, rendered in flavors for line in rendered.lines]
     if body is None:
-        return make_post('flavor', flavors, content='\n'.join(lines))
+        return make_post('flavor', flavors, tick, content='\n'.join(lines))
     trigger, events = body
     rendered = trigger.render(events, tick)
     if trigger.kind == BOARD:
@@ -1278,25 +1301,27 @@ def compose(found, tick):
                 flavors = []
             else:
                 components = with_lines
-        return make_post(trigger.key, [(trigger, events, rendered)] + flavors,
+        return make_post(trigger.key, [(trigger, events, rendered)] + flavors, tick,
                          components=components, board=True)
     content = rendered.content + ('\n' + '\n'.join(lines) if lines else '')
-    return make_post(trigger.key, [(trigger, events, rendered)] + flavors,
+    return make_post(trigger.key, [(trigger, events, rendered)] + flavors, tick,
                      content=content, components=button_rows(rendered.buttons))
 
 
-def make_post(kind, parts, **fields):
+def make_post(kind, parts, tick, **fields):
     """The Post for the kinds that made it into one message -- `parts`, as
     (trigger, events, rendered) -- with everything that follows from which
-    ones did: the ids it announces, the message it answers, how loudly it
+    ones did: the ids it announces, the message it answers and so the channel
+    it goes to (that message's, else the commentary's own), how loudly it
     lands (never silent when it answers one) and who it pings (the mentions
     of its PING kinds)."""
     events = [e for _, evs, _ in parts for e in evs]
-    reply_to = next((e['reply_to'] for e in events if e.get('reply_to')), None)
+    answered = next((e for e in events if e.get('reply_to')), {})
     return Post(kind=kind, event_ids=[e['id'] for e in events],
-                notify=loudest([t for t, _, _ in parts], reply=bool(reply_to)),
+                notify=loudest([t for t, _, _ in parts], reply=bool(answered)),
                 mentions=[uid for t, _, r in parts if t.notify == PING for uid in r.mentions],
-                reply_to=reply_to,
+                reply_to=answered.get('reply_to'),
+                channel=answered.get('channel') or tick.channel,
                 **fields)
 
 

@@ -119,7 +119,8 @@ Run **`/setup`** in the server. The first time, it opens one short form:
   results. The sticky lives here too, unless you give it a channel of its own under
   **Sticky**. The only field you have to fill in.
 - **More scores channels** — up to five more channels people post results in. Results
-  there count and get reactions, but the bot never posts in them.
+  there count and get reactions, and the welcome and streak replies to them land there
+  too; nothing else posts there.
 - **Timezone** — an IANA name like `America/New_York` (`UTC` until you set one).
 - **Features** — the daily board, the Now Playing sticky, the daily rotation, commentary
   and reactions, each ticked on or off.
@@ -127,8 +128,7 @@ Run **`/setup`** in the server. The first time, it opens one short form:
 
 Submit it and the bot is live, and the reply is the panel below, where every other
 setting is one click away. Every channel is checked before it's saved: the bot has to be
-able to see, read and post in the board channel and the sticky's, and to see and read the
-other scores channels. When it can't, the reply names the permission to give its role
+able to see, read and post in every one of them. When it can't, the reply names the permission to give its role
 there (a private channel needs the bot's role added to it). If a board channel stops
 letting the bot post later on, the bot says so once in the sticky's channel (when that's
 another channel), naming the permission it's missing, and again only if the channel
@@ -204,7 +204,8 @@ one long form. Defaults in parentheses.
   the day's set is still drawn, still scores the board, and still shapes the sticky and
   `/play`; the server just gets one message a day instead of two.
 - **Sticky** — **Sticky channel** (the board channel) is where the sticky lives, and the
-  commentary with it; results posted there count too. Moving it, or the board channel
+  commentary with it, except replies, which go beside the result they answer; results
+  posted there count too. Moving it, or the board channel
   it follows, takes the old sticky down. **Game buttons on the sticky** (`0`, up to 5)
   puts that many of today's games on it as play buttons: one row's worth is the cap, and
   whatever lands there is what `/play` leaves out. **Show the champion** (on) names whoever took the 👑 on the last
@@ -221,7 +222,7 @@ one long form. Defaults in parentheses.
   every scores channel, so none of them runs while the sticky is off — and switching the
   sticky off deletes the one in its channel.
 - **Commentary** — which kinds of message post between the boards, in the sticky's
-  channel, and when: **Midday
+  channel (a reply to a result goes in the result's own channel), and when: **Midday
   standings at** (`13:00`; a day nobody has scored by then gets none), **Last call** (`3`
   hours before the day closes, `0` for none) and **Nudge after** (`2` hours after a
   player's last result). The nudge ships off.

@@ -145,7 +145,7 @@ few enough values is a menu, anything else a text box.
 | Field | `/setup` section | Default | Meaning |
 |---|---|---|---|
 | `board_channel_id` | Basics | unset | Channel the daily scoreboard and "Today's games" post to, and the one channel a server has to pick; results posted there count — see The channels below |
-| `extra_input_channel_ids` | Basics | `[]` | Up to `MAX_EXTRA_INPUTS` (5) more channels results are read from and reacted to; the bot never posts in them |
+| `extra_input_channel_ids` | Basics | `[]` | Up to `MAX_EXTRA_INPUTS` (5) more channels results are read from and reacted to; the bot posts nothing there but replies to results |
 | `timezone` | Basics | `UTC` | IANA name |
 | `daily_enabled` | Basics | `true` | Whether the daily board posts |
 | `sticky_enabled` | Basics | `true` | Whether the sticky is maintained |
@@ -199,8 +199,8 @@ the Sticky form gives it one of its own (`store.sticky_channel`), so one channel
 everything stays the default path and a second channel the override; the commentary and
 the board-refused note go wherever the sticky does. Results are read from every channel
 the bot is pointed at (`store.input_channels`): the board channel, the sticky's, and up to
-`MAX_EXTRA_INPUTS` more scores channels from the Basics form, where the bot reacts and
-strips link previews but never posts. Each is read to the same depth
+`MAX_EXTRA_INPUTS` more scores channels from the Basics form, where the bot reacts,
+strips link previews and replies to results, and posts nothing else. Each is read to the same depth
 (`hundreds_of_messages`), and the reads are merged newest first by snowflake id and
 parsed as one (`scoreboard.fetch_channels`, `merged`), so a player's earliest result in a
 game counts wherever it was posted. A channel Discord refuses or no longer has (403, 404)
@@ -209,8 +209,8 @@ locked or deleted costs only its own results.
 
 A channel a form adds is checked before it is saved (`resolve_channel`) against what the
 bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages and Read Message
-History in the board channel and the sticky's, which it reads and posts in, and View
-Channel and Read Message History in the other scores channels, which it only reads. What
+History, in every one of them, since each is read and posted in — the board, the sticky
+and the commentary, or the replies to results posted there. What
 the bot holds is worked out the way Discord does, from the guild's roles, the bot's, and
 the channel's overwrites (`scoreboard.missing_permissions`), and a channel short of
 anything is refused with the permissions to grant, rather than going dark later. The
@@ -485,9 +485,10 @@ lead changes, beatable ties, a clean sweep, a first-ever result, a streak milest
 by default; unticking
 Commentary under Basics in `/setup` stops it. The nudge is the one kind that ships **off**
 (`Trigger.default`), until its own cadence is settled; every other kind is on.
-Posts go to the **sticky's** channel (`store.sticky_channel`: the board channel unless the
-sticky has one of its own), where the players are (the test channel on a test run). The
-extra scores channels are read, never posted in.
+A post that replies to a result goes out in that result's channel; every other post goes
+to the **sticky's** channel (`store.sticky_channel`: the board channel unless the sticky has
+one of its own), where the players are (the test channel on a test run). So the extra
+scores channels hear only replies.
 
 - **A registry, not a pipeline.** `commentary.TRIGGERS` is a list of `Trigger` entries in
   priority order; each is one message kind with its own `detect(tick) -> events`,
@@ -526,9 +527,9 @@ extra scores channels are read, never posted in.
   would read as being about them ("You're on a 7-day streak" under a line naming the
   leader) and would land as loudly as the reply. Instead the lead line, ahead of the
   milestones in registry order, goes out on its own, and the milestone follows on the
-  next pass. A reply can't cross channels, so an event that answers a result posted in
-  another scores channel carries no `reply_to` (`Tick.answerable`) and goes out as a plain
-  post naming its player. `send_commentary` sends the reference with `fail_if_not_exists` off, so a
+  next pass. A reply can't cross channels, so it goes out in the channel of the result it
+  answers, whichever scores channel that is (`commentary.answering`, `Post.channel`).
+  `send_commentary` sends the reference with `fail_if_not_exists` off, so a
   result deleted in the meantime costs the post its reply, not the post. It also turns
   `replied_user` off, so a reply never pings the author it answers: who hears about a post
   is still decided by its `notify` level alone, and a reply's is never `SILENT` (see How
@@ -550,9 +551,12 @@ extra scores channels are read, never posted in.
   after day start or after the window closes; nothing until the board covering yesterday
   has posted (`last_posted_day`, the same gate the sticky's Yesterday link uses — the
   morning board opens the conversation; a guild with the board off skips this one); and
-  a quiet rule, per kind (`Trigger.waits`), over the bot's own messages in the sticky's
-  channel since anyone else last spoke there, the sticky aside (`unanswered_posts`: a
-  board, an announcement, a commentary post). By default (`ANY`) a kind waits while there are any, so the bot never stacks two
+  a quiet rule, per kind (`Trigger.waits`), over the bot's own messages in the channel the
+  post would go to since anyone else last spoke there, the sticky aside
+  (`unanswered_posts`: a board, an announcement, a commentary post). The quiet rule is
+  applied to each event after detection (`held`), since a reply lands in its result's
+  channel; the window and the board (`closed`) still stop a pass before anything is
+  detected. By default (`ANY`) a kind waits while there are any, so the bot never stacks two
   messages in a row. The nudge (`OWN`) waits only while one of them is itself a nudge, told
   apart by its openings (`NUDGE_HEADINGS`): a lead-change line, the midday board or the
   morning board never hold a nudge back, but two nudges never stack. The midday board and
@@ -678,8 +682,7 @@ extra scores channels are read, never posted in.
   (`STREAK_WOW`). A day streak as long as a game streak the same result reached is left
   out, since the player scored that game on every day of it; on a one-game server it
   always would be. A shared grid holding several players' results names each player
-  instead of “You're”, which could be anyone in it, and so does a line answering a result
-  in another scores channel, which goes out as a plain post. A gray line under it points at
+  instead of “You're”, which could be anyone in it. A gray line under it points at
   `/stats`. Event ids are `streak:<uid>:<game key or day>`, one per streak per day.
   *Tie*: a scored
   `guesses`/`connections`/`cryptic`/`travle`/`score`/`golf`/`beat` game whose best non-poop score

@@ -558,8 +558,8 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
 # --- A board channel that refuses the bot -----------------------------------------
 # A refused post fails the board stage every hour it is due, and only the logs
 # would know. The sticky's channel is the one place left to say so -- as long
-# as it is not the board channel itself, and the extra scores channels are
-# never posted in. It is said once per refusal: board_refused_since marks it
+# as it is not the board channel itself; the extra scores channels hear only
+# replies to their own results. It is said once per refusal: board_refused_since marks it
 # said, and the first post to go through in the board channel again clears it
 # (process_guild).
 
@@ -582,12 +582,11 @@ def board_refused(cfg, error):
 def board_missing_permissions(channel_id):
     """What the board needs in channel_id that the bot doesn't hold. A channel
     the bot can't see answers nothing about the rest, so that is all of it."""
-    needs = CHANNEL_NEEDS[store.BOARD_CHANNEL]
     r = _session.get(f'{DISCORD_API_BASE}/channels/{channel_id}')
     if r.status_code == 403:
-        return needs
+        return CHANNEL_NEEDS
     r.raise_for_status()
-    return bot_missing_permissions(_session, r.json(), needs, DISCORD_BOT_ID)
+    return bot_missing_permissions(_session, r.json(), CHANNEL_NEEDS, DISCORD_BOT_ID)
 
 
 def note_board_refused(cfg):
@@ -679,21 +678,25 @@ def build_tick(cfg, now_local):
 def commentary_tick(cfg, is_test, test_channel_id, samples=False):
     """Post this hour's commentary for one guild, if any is due.
 
-    Posts go to the sticky's channel -- where the players are -- or to the test
-    channel on a test run, which reads the real channel and the real state
-    but writes nothing back. samples renders one post per registered message
+    Posts go where each one says (commentary.Post.channel): the sticky's
+    channel, where the players are, or beside the result a reply answers; on
+    a test run, to the test channel, which reads the real channels and the
+    real state but writes nothing back. samples renders one post per registered message
     kind from fabricated events instead of evaluating the hour: the preview.
     """
     if not cfg[store.BOARD_CHANNEL]:
         return 'commentary: board channel not configured (run /setup)'
     now_local = datetime.now(ZoneInfo(cfg['timezone']))
     tick = build_tick(cfg, now_local)
-    channel = test_channel_id if is_test else store.sticky_channel(cfg)
+
+    def channel(post):
+        return test_channel_id if is_test else post.channel
+
     if samples:
         posts = commentary.samples(tick)
         for post in posts:
-            send_commentary(_session, channel, post)
-        return f'commentary samples: {len(posts)} posted to {channel}'
+            send_commentary(_session, channel(post), post)
+        return f'commentary samples: {len(posts)} posted'
     post = commentary.evaluate(tick, commentary.HOURLY)
     if not post:
         return f"commentary: {commentary.blocked(tick) or 'nothing to say'}"
@@ -701,7 +704,7 @@ def commentary_tick(cfg, is_test, test_channel_id, samples=False):
     # a lost post beats a repeated one.
     if not is_test:
         store.record_commentary(cfg['guild_id'], tick.day, post.event_ids)
-    send_commentary(_session, channel, post)
+    send_commentary(_session, channel(post), post)
     return f'commentary: posted {post.kind}'
 
 
