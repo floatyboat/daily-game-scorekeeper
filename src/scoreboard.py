@@ -60,6 +60,24 @@ TEXT_CHANNEL_TYPES = (0, 5)   # guild text, announcement
 PERM_ADMINISTRATOR = 0x8
 PERM_MANAGE_GUILD = 0x20
 
+# What the bot has to hold in each channel it is pointed at (store.CHANNEL_FIELDS).
+# The scores channel is read back and posted in (the sticky, commentary); the
+# board channel is posted in. /setup refuses a channel short of these, and the
+# daily lambda names what the board channel lacks when it refuses a post.
+PERM_VIEW_CHANNEL = 0x400
+PERM_SEND_MESSAGES = 0x800
+PERM_READ_MESSAGE_HISTORY = 0x10000
+CHANNEL_NEEDS = {
+    'input_channel_id': PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES | PERM_READ_MESSAGE_HISTORY,
+    'output_channel_id': PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES,
+}
+# Each of those by the name Discord's channel settings give it, in their order.
+PERMISSION_NAMES = {
+    PERM_VIEW_CHANNEL: 'View Channel',
+    PERM_SEND_MESSAGES: 'Send Messages',
+    PERM_READ_MESSAGE_HISTORY: 'Read Message History',
+}
+
 # Discord payload caps the rendered surfaces have to fit inside. The /setup
 # forms that change one setting across every game are menus of one option per
 # GameSpec, MAX_SELECT_OPTIONS to a menu, split across menus once GAME_SPECS
@@ -149,6 +167,64 @@ def safe_guild_id(session, channel_id):
         return get_channel_guild_id(session, channel_id)
     except Exception:
         return None
+
+
+def missing_permissions(channel, needs, member, roles):
+    """The bits of `needs` that `member` lacks in `channel`, worked out the way
+    Discord does from the payloads it hands back (GET /channels/{id},
+    /guilds/{id}/members/{user} and /guilds/{id}/roles): the guild-wide
+    permissions of @everyone and of the member's roles, where Administrator
+    lacks nothing; then the channel's overwrites, @everyone's first, the
+    member's roles together, the member's own last.
+
+    Discord also takes every other permission from a member without View
+    Channel. That rule is left out on purpose: this is what an admin has to
+    grant, all of it at once, not just the first thing in the way.
+    """
+    guild_id = channel['guild_id']
+    role_perms = {r['id']: int(r['permissions']) for r in roles}
+    held = role_perms.get(guild_id, 0)   # @everyone's role has the guild's id
+    for role_id in member['roles']:
+        held |= role_perms.get(role_id, 0)
+    if held & PERM_ADMINISTRATOR:
+        return 0
+    overwrites = {o['id']: (int(o['allow']), int(o['deny']))
+                  for o in channel.get('permission_overwrites') or ()}
+    role_allow = role_deny = 0
+    for role_id in member['roles']:
+        allow, deny = overwrites.get(role_id, (0, 0))
+        role_allow, role_deny = role_allow | allow, role_deny | deny
+    for allow, deny in (overwrites.get(guild_id, (0, 0)), (role_allow, role_deny),
+                        overwrites.get(member['user']['id'], (0, 0))):
+        held = (held & ~deny) | allow
+    return needs & ~held
+
+
+def bot_missing_permissions(session, channel, needs, bot_id):
+    """missing_permissions for the bot in `channel` (a GET /channels payload):
+    two more reads, its roles and the guild's. Raises when either fails, so the
+    caller decides what a check that couldn't be made means."""
+    guild = f"{DISCORD_API_BASE}/guilds/{channel['guild_id']}"
+    member = session.get(f'{guild}/members/{bot_id}')
+    member.raise_for_status()
+    roles = session.get(f'{guild}/roles')
+    roles.raise_for_status()
+    return missing_permissions(channel, needs, member.json(), roles.json())
+
+
+def listing(items):
+    """'a', 'a and b', 'a, b and c'."""
+    return items[0] if len(items) == 1 else ', '.join(items[:-1]) + ' and ' + items[-1]
+
+
+def permission_names(bits):
+    """The named permissions in `bits` (PERMISSION_NAMES), in Discord's order."""
+    return [name for bit, name in PERMISSION_NAMES.items() if bits & bit]
+
+
+def permission_list(bits):
+    """Those names as a phrase for a message: '**View Channel** and **Send Messages**'."""
+    return listing([f'**{name}**' for name in permission_names(bits)])
 
 
 # Guild aggregates change once a day (store.finalize_day), yet gather_streaks

@@ -126,8 +126,11 @@ Run **`/setup`** in the server. The first time, it opens one short form:
 
 Submit it and the bot is live, and the reply is the panel below, where every other
 setting is one click away. Every channel is checked before it's saved: the bot has to be
-able to see a channel to read or post in it, and the reply says what to fix when it can't
-(a private channel needs the bot's role added to it).
+able to see, read and post in the scores channel, and see and post in the board channel.
+When it can't, the reply names the permission to give its role there (a private channel
+needs the bot's role added to it). If a board channel stops letting the bot post later on,
+the bot says so once in the scores channel, naming the permission it's missing, and again
+only if the channel breaks again after it's been fixed.
 
 ## 3. Tune it (optional)
 

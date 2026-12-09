@@ -18,10 +18,12 @@ from game_parser import (
 from scoreboard import (
     DISCORD_API_BASE, make_session, fetch_messages, reference_date, parse_results,
     build_avatar_pool, build_name_map, safe_guild_id, gather_streaks,
-    gather_player_stats, is_sticky_message,
+    gather_player_stats, is_sticky_message, bot_missing_permissions, listing,
+    permission_list,
     PLAY_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
-    TEXT_CHANNEL_TYPES, PERM_ADMINISTRATOR, PERM_MANAGE_GUILD, MAX_BUTTONS_PER_ROW,
-    MAX_PLAY_GAMES, MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL, FLAG_IS_COMPONENTS_V2,
+    TEXT_CHANNEL_TYPES, PERM_ADMINISTRATOR, PERM_MANAGE_GUILD, CHANNEL_NEEDS,
+    MAX_BUTTONS_PER_ROW, MAX_PLAY_GAMES, MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL,
+    FLAG_IS_COMPONENTS_V2,
 )
 import setup_panel
 import store
@@ -284,11 +286,6 @@ def _scoring_blurb(mode, board, rotation, shame=True, crown_on_sticky=False):
             f"across the day {crown}.{skipped}")
 
 
-def _listing(places):
-    """'a', 'a and b', 'a, b and c'."""
-    return places[0] if len(places) == 1 else ', '.join(places[:-1]) + ' and ' + places[-1]
-
-
 def build_help_text(cfg):
     """The explainer: how to play, what a result is worth, when the day turns,
     where streaks live, and the commands. Every part reads this server's
@@ -308,7 +305,7 @@ def build_help_text(cfg):
         if sticky and cfg['sticky_games']:
             places.append("the sticky's game buttons")
         rotation = (f"**{n} game{'' if n == 1 else 's'}** score each day (today's "
-                    f"rotation), listed in {_listing(places)}. Every other game still "
+                    f"rotation), listed in {listing(places)}. Every other game still "
                     "counts toward streaks.")
     else:
         rotation = "every game scores, every day."
@@ -318,7 +315,7 @@ def build_help_text(cfg):
            + (f"; the board for it posts at {store.post_hour(cfg):02d}:00." if board else '.'))
     fire = [where for where, on in (('the board', board), ('the sticky', sticky)) if on]
     streaks = ("\U0001F525 **Streaks**: a scoring result a day keeps yours alive. "
-               + (f"The fire on {_listing(fire)} is the server's; `/stats` shows yours."
+               + (f"The fire on {listing(fire)} is the server's; `/stats` shows yours."
                   if fire else "`/stats` shows yours."))
     points = _scoring_blurb(cfg['scoring'], board, cfg['rotation_enabled'], cfg['daily_shame'],
                             crown_on_sticky=board and sticky and cfg['sticky_crown'])
@@ -784,24 +781,42 @@ def is_admin(body):
     return bool(perms & (PERM_ADMINISTRATOR | PERM_MANAGE_GUILD))
 
 
-def resolve_channel(channel_id, guild_id):
-    """(channel, None) when the bot can see channel_id and it belongs to this
-    guild, else (None, user-facing error). The visibility check is the real
-    gate: a channel the bot can't read can't be parsed or posted to, so refuse
-    it now with instructions instead of silently going dark later.
+def access_problem(channel_id, missing):
+    """What to fix in a channel where the bot lacks the `missing` permissions."""
+    return (f"I can't use <#{channel_id}> yet: give my role {permission_list(missing)} "
+            "in that channel's permissions, then pick it again.")
+
+
+def resolve_channel(channel_id, guild_id, needs):
+    """(channel, None) when channel_id is a text channel of this guild in which
+    the bot holds every permission in `needs` (CHANNEL_NEEDS), else (None,
+    user-facing error). This is the real gate: a channel the bot can't read
+    can't be parsed, and one it can't send in can't be posted to, so refuse it
+    now with instructions instead of silently going dark later.
+
+    A channel the bot can't see answers nothing about the rest, so its
+    instructions name all of `needs`. A failed read of the bot's roles lets the
+    channel through on sight alone: the check never blocks setup on Discord's
+    account, and the daily lambda still names what a board channel refuses.
     """
     try:
         r = _session.get(f'{DISCORD_API_BASE}/channels/{channel_id}')
     except Exception:
         return None, "Couldn't reach Discord to check that channel — try again."
     if not r.ok:
-        return None, (f"I can't see <#{channel_id}>. Give me **View Channel** and "
-                      "**Read Message History** there, then pick it again.")
+        return None, access_problem(channel_id, needs)
     ch = r.json()
     if str(ch.get('guild_id')) != str(guild_id):
         return None, 'That channel belongs to a different server.'
     if ch.get('type') not in TEXT_CHANNEL_TYPES:
         return None, 'Pick a text or announcement channel.'
+    try:
+        missing = bot_missing_permissions(_session, ch, needs, DISCORD_BOT_ID)
+    except Exception as e:
+        print(f'setup: permission check skipped for {channel_id} -- {type(e).__name__}: {e}')
+        missing = 0
+    if missing:
+        return None, access_problem(channel_id, missing)
     return ch, None
 
 
@@ -899,11 +914,16 @@ def modal_values(body):
 
 def checked_channels(updates, guild_id):
     """`updates` minus any channel the bot can't use, and the reason for each.
-    Only a channel the form changed is checked; a stored one passed this when
-    it was picked."""
+    A channel is held to what every field it is being saved to needs there: a
+    board channel left blank is the scores channel, so that one channel needs
+    both. Only a channel the form changed is checked."""
     problems = []
     for cid in dict.fromkeys(updates[f] for f in store.CHANNEL_FIELDS if f in updates):
-        _, err = resolve_channel(cid, guild_id)
+        needs = 0
+        for field in store.CHANNEL_FIELDS:
+            if updates.get(field) == cid:
+                needs |= CHANNEL_NEEDS[field]
+        _, err = resolve_channel(cid, guild_id, needs)
         if err:
             problems.append(err)
             updates = {k: v for k, v in updates.items()

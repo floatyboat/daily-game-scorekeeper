@@ -181,6 +181,7 @@ few enough values is a menu, anything else a text box.
 | `last_finalized_day` | — | — | Written at finalize; records how far aggregates are folded |
 | `last_posted_day` | — | — | Written after a real post; the post gate |
 | `missing_since` | — | — | Set by the hourly membership reconcile while the bot is not in the guild; both scheduled lambdas skip a marked guild — see Membership |
+| `board_refused_since` | — | — | Set when the scores channel is told the board channel refuses the bot, cleared once a post goes through there again: one note per refusal — see Scheduling |
 | `rotation_day` | — | — | The day the stored rotation governs (set_rotation, real runs only) |
 | `rotation_games` | — | — | The rotation drawn for that day, as game keys |
 | `rotation_prev_day` | — | — | The day the displaced rotation governed — the board scores that day hours after the new draw lands |
@@ -193,11 +194,19 @@ Both channels are on the Basics form. The scores channel is the one field there 
 has to fill in, and a server without one is handed that form by `/setup` itself, since
 nothing else it could set would post anywhere. A board channel left blank is the scores
 channel, so one channel for everything stays the default path and a second channel the
-override. A channel a form changes is checked against what the bot can see before it is
-saved (`resolve_channel`): a channel the bot can't read can't be parsed or posted to, so
-it is refused with instructions rather than going dark later. Until both channels are
-set, the panel opens with what is still missing (`setup_panel.go_live_hint`) and
-highlights the Basics button.
+override. A channel a form changes is checked before it is saved (`resolve_channel`)
+against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages
+and Read Message History in the scores channel, which it reads and posts the sticky and
+commentary in, and View Channel and Send Messages in the board channel. A blank board
+channel is the scores channel, so that one channel is held to both. What the bot holds is
+worked out the way Discord does, from the guild's roles, the bot's, and the channel's
+overwrites (`scoreboard.missing_permissions`), and a channel short of anything is refused
+with the permissions to grant, rather than going dark later. A channel the bot can't see
+answers nothing about the rest, so its refusal names all of them. A failed read of the
+roles lets the channel through on sight alone: the check never blocks setup on Discord's
+account, and a board channel that refuses a post still gets its note (see
+Scheduling). Until both channels are set, the panel opens with what is still missing
+(`setup_panel.go_live_hint`) and highlights the Basics button.
 
 ## Games and per-server settings
 
@@ -977,7 +986,8 @@ retroactively.
     so a setting a server never chose keeps following its default (`post_hour` included:
     the form shows the day start while it is unset). A value that can't be saved — an
     unknown timezone, a non-number, a post hour before the day start, more games on
-    `/play` than `MAX_PLAY_GAMES`, a channel the bot can't see or one in another server —
+    `/play` than `MAX_PLAY_GAMES`, a channel the bot lacks a permission in (see
+    Configuration) or one in another server —
     is named at the top of the redrawn panel, and the rest of the form saves. Switching
     the sticky off also deletes the existing one. What the form was opened from — the
     panel, or a game page for the per-game forms — is redrawn in place (`UPDATE_MESSAGE`)
@@ -1076,6 +1086,19 @@ retroactively.
   guild with the sticky off.
 - With `daily_enabled` off the board stops and the sticky drops its Yesterday link; the
   rotation stage keeps running, so today's games are still drawn and announced.
+- A board channel that refuses the bot (a 403 on the posted-today check, the board or
+  Today's games) fails the board stage every hour it is due. The first refusal also posts
+  a short note in the scores channel naming what the bot lacks in the board channel
+  (`note_board_refused`), worked out as `/setup` works it out, or View Channel and Send
+  Messages both when it can't see the channel at all. It goes out once per refusal, not
+  once per retry: `board_refused_since` is set with a conditional write before the note is
+  sent, so every retry after it and a double-fired tick stay quiet, and removed again if
+  the send fails, so the next refusal tries again. The first post that goes through in the
+  board channel afterwards, the board or Today's games, clears the mark
+  (`end_board_refusal`), so a channel that breaks again gets a new note. Silent and
+  mention-free; only for a board channel apart from the scores channel, since one channel
+  that refuses the bot leaves nowhere to say it; never on a test run, which posts nothing
+  to a server's own channels.
 - The commentary's `HOURLY` kinds ride the same hourly rule, after the board and the
   draw, for guilds with `commentary_enabled` on: their own parse of *today's* input
   channel, their own try/except, their own summary part — a failed board never costs the

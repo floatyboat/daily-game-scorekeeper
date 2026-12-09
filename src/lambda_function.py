@@ -14,9 +14,9 @@ from scoreboard import (
     DISCORD_API_BASE, make_session, fetch_messages, fetch_bot_guild_ids,
     reference_date, parse_results, build_avatar_pool, build_name_map,
     is_scoreboard_message, gather_streaks, guild_aggs, forget_aggs, player_aggs_loader,
-    send_commentary,
+    send_commentary, bot_missing_permissions, permission_list, permission_names,
     FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS, FLAG_IS_COMPONENTS_V2,
-    MAX_BUTTONS_PER_ROW, MAX_ACTION_ROWS,
+    MAX_BUTTONS_PER_ROW, MAX_ACTION_ROWS, CHANNEL_NEEDS,
 )
 import commentary
 import store
@@ -550,7 +550,93 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
         note(rotate_pin(cfg['output_channel_id'], response['id'],
                         cfg['pin_keep_days']))
         store.set_last_posted(gid, day)
+    # A post that went through in the board channel -- the board, or Today's
+    # games beside it -- ends a refusal the scores channel was told about.
+    took_post = response is not None or bool(todays_rotation)
+    if took_post and cfg['board_refused_since'] and not is_test:
+        note(end_board_refusal(cfg))
     return '; '.join(parts)
+
+
+# --- A board channel that refuses the bot -----------------------------------------
+# A refused post fails the board stage every hour it is due, and only the logs
+# would know. The scores channel, where the sticky lives, is the one place left
+# to say so -- as long as it is not the board channel itself. It is said once
+# per refusal: board_refused_since marks it said, and the first post to go
+# through in the board channel again clears it (process_guild).
+
+REFUSED_NOTE = ("⚠️ I can't post in the board channel, <#{board}>. An admin can give my "
+                "role {permissions} in that channel's permissions, or pick another board "
+                "channel with `/setup`.")
+
+
+def board_refused(cfg, error):
+    """True when `error` is Discord refusing the bot in the guild's board
+    channel -- the posted-today check, the board or Today's games, whichever
+    met it first -- and that channel is not the scores channel, where the note
+    about it goes."""
+    response = getattr(error, 'response', None)
+    board = cfg['output_channel_id']
+    return (response is not None and response.status_code == 403
+            and bool(board) and board != cfg['input_channel_id']
+            and f'/channels/{board}/' in response.url)
+
+
+def board_missing_permissions(channel_id):
+    """What the board needs in channel_id that the bot doesn't hold. A channel
+    the bot can't see answers nothing about the rest, so that is all of it."""
+    needs = CHANNEL_NEEDS['output_channel_id']
+    r = _session.get(f'{DISCORD_API_BASE}/channels/{channel_id}')
+    if r.status_code == 403:
+        return needs
+    r.raise_for_status()
+    return bot_missing_permissions(_session, r.json(), needs, DISCORD_BOT_ID)
+
+
+def note_board_refused(cfg):
+    """Tell the scores channel what the board channel is refusing the bot, once
+    for as long as the refusal lasts: a guild already marked is quiet without
+    a call. Returns a note for the summary and never raises, since it runs in
+    the board stage's failure path.
+
+    Silent and mention-free like Today's games: it is there for whoever reads
+    the channel next, not a push to everyone in it. Marked before it is sent,
+    so a double-fired tick posts it once, and unmarked if the send fails, so
+    the next refusal tries again rather than the server never hearing of it.
+    """
+    if cfg['board_refused_since']:
+        return f"refusal noted already, at {cfg['board_refused_since']}"
+    gid, board = cfg['guild_id'], cfg['output_channel_id']
+    try:
+        missing = board_missing_permissions(board)
+        if not missing:
+            return 'refused, though the board channel grants what the board needs'
+        if not store.mark_board_refused(gid):
+            return 'refusal noted already'
+        try:
+            _session.post(f"{DISCORD_API_BASE}/channels/{cfg['input_channel_id']}/messages", json={
+                'content': REFUSED_NOTE.format(board=board, permissions=permission_list(missing)),
+                'flags': FLAG_SUPPRESS_NOTIFICATIONS,
+                'allowed_mentions': {'parse': []},
+            }).raise_for_status()
+        except Exception:
+            store.clear_board_refused(gid)
+            raise
+        named = ', '.join(permission_names(missing))
+        return f'noted the refusal in the scores channel: needs {named}'
+    except Exception as e:
+        return f'refusal note FAILED {type(e).__name__}: {e}'
+
+
+def end_board_refusal(cfg):
+    """The board channel just took a post: clear the refusal mark, so the next
+    refusal gets a note of its own. Returns a note; never raises, since the
+    post it follows has already gone out."""
+    try:
+        store.clear_board_refused(cfg['guild_id'])
+        return 'board channel takes posts again: refusal mark cleared'
+    except Exception as e:
+        return f'refusal mark not cleared, the next post retries -- {type(e).__name__}: {e}'
 
 
 # --- Commentary: the hourly posts between boards ----------------------------------
@@ -698,6 +784,8 @@ def lambda_handler(event, context):
             except Exception as e:
                 traceback.print_exc()
                 parts.append(f'FAILED {type(e).__name__}: {e}')
+                if not is_test and board_refused(cfg, e):
+                    parts.append(note_board_refused(cfg))
         if commentary_mode or (cfg['commentary_enabled'] and cfg['input_channel_id']):
             try:
                 parts.append(commentary_tick(cfg, is_test, test_channel_id,

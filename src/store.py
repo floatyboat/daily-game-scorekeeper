@@ -411,6 +411,13 @@ CONFIG_FIELDS = [
     # markers above -- it records an observation about the bot, not a game day.
     ConfigField('missing_since'),
 
+    # Set when the scores channel is told that the board channel refuses the
+    # bot (lambda_function.note_board_refused), cleared once a post goes
+    # through there again: one note per refusal, however many hourly retries
+    # it outlasts, and the next refusal is news. An ISO timestamp, like
+    # missing_since, so it also answers "refused since when?".
+    ConfigField('board_refused_since'),
+
     # Rotation state, written only by the daily lambda (set_rotation), like
     # the run markers: rotation_games is the key list scored on rotation_day.
     # Two slots, because the draw for a new day lands at that day's START while
@@ -1161,6 +1168,41 @@ def clear_missing(guild_id):
             Key={'PK': GUILDS_PK, 'SK': config_sk(guild_id)},
             UpdateExpression='REMOVE missing_since',
             ConditionExpression='attribute_exists(missing_since)',
+        )
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+
+
+def mark_board_refused(guild_id):
+    """Record that the scores channel has been told the board channel refuses
+    the bot. True only for the run that set the mark, which is the run that
+    posts the note: a double-fired tick can't post it twice. Never creates an
+    item, like mark_missing."""
+    try:
+        table().update_item(
+            Key={'PK': GUILDS_PK, 'SK': config_sk(guild_id)},
+            UpdateExpression='SET board_refused_since = :t',
+            ConditionExpression=('attribute_exists(SK) AND '
+                                 'attribute_not_exists(board_refused_since)'),
+            ExpressionAttributeValues={':t': _now_iso()},
+        )
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+        return False
+    return True
+
+
+def clear_board_refused(guild_id):
+    """Drop the mark: a post went through in the board channel again, or the
+    note about it never went out, so the next refusal gets a note of its own.
+    Conditioned on the mark being there, like clear_missing."""
+    try:
+        table().update_item(
+            Key={'PK': GUILDS_PK, 'SK': config_sk(guild_id)},
+            UpdateExpression='REMOVE board_refused_since',
+            ConditionExpression='attribute_exists(board_refused_since)',
         )
     except ClientError as e:
         if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
