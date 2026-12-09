@@ -134,11 +134,9 @@ def _channel(channel_id):
 
 
 def _amount(field, n):
-    """A number the way its field counts: '09:00', '3 hours', 'About 200 a day'."""
+    """A number the way its field counts: '09:00', '3 hours'."""
     if field.unit == 'clock':
         return f'{n:02d}:00'
-    if field.unit == 'hundred':
-        return f'About {n * 100} a day'
     if field.unit:
         return f"{n} {field.unit}{'' if n == 1 else 's'}"
     return str(n)
@@ -239,7 +237,7 @@ def _summarize_board(cfg):
     need = 'any game with a player is on it' if n <= 1 else f'a game needs {n} players'
     return [f"{_sentence(_shame_phrase(cfg))} · {need}",
             f"Off-rotation games {cfg['rotation_off_mode']} · {cfg['pin_keep_days']} days "
-            f"of boards pinned · about {cfg['hundreds_of_messages'] * 100} messages a day"]
+            "of boards pinned"]
 
 
 def _summarize_rotation(cfg):

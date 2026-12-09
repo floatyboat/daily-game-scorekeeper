@@ -11,7 +11,7 @@ from game_parser import (format_scoreboard_components, make_timestamp_checker,
                          next_rotation, game_sort_key, game_link_button,
                          scoring_players)
 from scoreboard import (
-    DISCORD_API_BASE, make_session, fetch_channels, merged, fetch_bot_guild_ids,
+    DISCORD_API_BASE, make_session, fetch_day, merged, fetch_bot_guild_ids,
     reference_date, parse_results, build_avatar_pool, build_name_map,
     is_scoreboard_message, gather_streaks, guild_aggs, forget_aggs, player_aggs_loader,
     send_commentary, bot_missing_permissions, permission_list, permission_names,
@@ -144,9 +144,9 @@ def persist_results(cfg, results, puzzle_numbers, ref_date, games, rotation=None
 
     write=False does everything except touch the table. A throwaway parse must
     never land on real history: write_day's put_item is unconditional, and a
-    parse made after the scores channels have scrolled past the fetch window sees
-    fewer messages than the run that first wrote the day -- overwriting a
-    complete archive with a partial one. (The aggregates were always safe;
+    parse made later can see a different day than the run that first wrote it
+    -- results edited or deleted since, or a channel past its read cap --
+    overwriting a complete archive with a partial one. (The aggregates were always safe;
     _put_guarded's finalized_through condition rejects a replay.) The scoring
     fold still runs either way, so the parse -> points path stays covered by
     the routine post-change test event.
@@ -413,8 +413,8 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
     # scores channel, read as one.
     by_channel, messages, results, streaks = {}, None, None, None
     if board_due or needs_counts:
-        by_channel = fetch_channels(_session, store.input_channels(cfg),
-                                    limit=cfg['hundreds_of_messages'] * 100)
+        by_channel = fetch_day(_session, store.input_channels(cfg), scored, tz,
+                               cfg['hours_after_midnight'])
         messages = merged(by_channel)
         note(f'fetched {len(messages)} messages from {len(by_channel)} channel(s)')
 
@@ -650,8 +650,8 @@ def build_tick(cfg, now_local):
     gid = cfg['guild_id']
     tz = now_local.tzinfo
     today = reference_date(now_local, tz, cfg['hours_after_midnight'])
-    messages = merged(fetch_channels(_session, store.input_channels(cfg),
-                                     limit=cfg['hundreds_of_messages'] * 100))
+    messages = merged(fetch_day(_session, store.input_channels(cfg), today, tz,
+                                cfg['hours_after_midnight']))
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
     avatar_pool = build_avatar_pool(_session, messages, checker, gid)
