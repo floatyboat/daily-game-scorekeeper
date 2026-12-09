@@ -411,8 +411,31 @@ def gather_player_stats(guild_id, user_id, ref_date, results, games,
         return None
 
 
-def fetch_messages(session, channel_id, limit=100):
-    """Up to `limit` messages from a channel, newest first.
+# Discord message ids are snowflakes, led by the milliseconds since Discord's
+# epoch (shifted left 22 bits), so an id can be compared with a moment.
+DISCORD_EPOCH_MS = 1420070400000
+
+# How far before a day opens the read of its results begins. Most games match a
+# result on its puzzle number rather than on when it was posted, and a puzzle
+# comes out at midnight where its player is, up to a day ahead of the server's
+# clock, so a result for the day can be posted before the day opens.
+READ_LEAD = timedelta(days=1)
+
+# The most one channel gives a day's read: ten pages, many times what the
+# busiest channel the bot reads sees in that span. The read pages back from the
+# newest message, so one that reaches the cap loses its oldest, never its newest.
+DAY_READ_CAP = 1000
+
+
+def snowflake_at(moment):
+    """The smallest id a message posted at `moment` (aware) can have: every
+    message posted later has a greater one."""
+    return (int(moment.timestamp() * 1000) - DISCORD_EPOCH_MS) << 22
+
+
+def fetch_messages(session, channel_id, limit=100, since=None):
+    """Up to `limit` messages from a channel, newest first -- and given `since`
+    (an aware datetime), only those posted after it.
 
     One loop covering every page including the first. The first page used to be
     fetched ahead of the loop, so an *empty* channel fell straight into the
@@ -423,7 +446,10 @@ def fetch_messages(session, channel_id, limit=100):
     A short page means the channel is exhausted -- Discord returns fewer
     messages than asked only when there is no more history -- so stop instead
     of spending a round trip per run rediscovering the end of a small channel.
+    A page that reaches back past `since` is the last one too: every page
+    behind it is older still.
     """
+    after = snowflake_at(since) if since else 0
     messages = []
     while len(messages) < limit:
         page_size = min(limit - len(messages), 100)
@@ -435,15 +461,16 @@ def fetch_messages(session, channel_id, limit=100):
         page = r.json()
         if not isinstance(page, list) or not page:
             break
-        messages += page
-        if len(page) < page_size:
+        newer = [m for m in page if int(m['id']) > after]
+        messages += newer
+        if len(newer) < page_size:
             break
     return messages
 
 
-def fetch_channels(session, channel_ids, limit=100):
-    """{channel_id: its newest `limit` messages, newest first} for each of
-    channel_ids (store.input_channels).
+def fetch_channels(session, channel_ids, limit=100, since=None):
+    """{channel_id: its fetch_messages} for each of channel_ids
+    (store.input_channels).
 
     A channel Discord refuses or no longer has (403, 404) is left out, with a
     log line, rather than raised: a scores channel an admin has since locked or
@@ -454,11 +481,27 @@ def fetch_channels(session, channel_ids, limit=100):
     by_channel = {}
     for channel_id in channel_ids:
         try:
-            by_channel[channel_id] = fetch_messages(session, channel_id, limit=limit)
+            by_channel[channel_id] = fetch_messages(session, channel_id, limit=limit,
+                                                    since=since)
         except requests.HTTPError as e:
             if e.response is None or e.response.status_code not in (403, 404):
                 raise
             print(f'channel {channel_id}: not read, Discord answered {e.response.status_code}')
+    return by_channel
+
+
+def fetch_day(session, channel_ids, ref_date, tz, hours_after_midnight):
+    """fetch_channels for ref_date's results: each channel's messages from
+    READ_LEAD before the day opens up to now, since a result posted late counts
+    too, and at most DAY_READ_CAP of them. Reading back to a moment rather
+    than a count is what reads a busy channel and a quiet one each exactly as
+    far back as the day needs."""
+    opens = ref_date.replace(hour=hours_after_midnight, tzinfo=tz)
+    by_channel = fetch_channels(session, channel_ids, limit=DAY_READ_CAP,
+                                since=opens - READ_LEAD)
+    for channel_id, messages in by_channel.items():
+        if len(messages) >= DAY_READ_CAP:
+            print(f'channel {channel_id}: read stopped at {DAY_READ_CAP} messages')
     return by_channel
 
 

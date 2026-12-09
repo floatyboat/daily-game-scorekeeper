@@ -335,10 +335,6 @@ CONFIG_FIELDS = [
                 label='Days of boards kept pinned', unit='day', minimum=1,
                 maximum=PIN_CAP,
                 describe=f'1-{PIN_CAP}. Pins are shared with everything else pinned in the channel.'),
-    ConfigField('hundreds_of_messages', default=1, coerce=int, section='board',
-                label='Messages a day in the busiest scores channel', unit='hundred',
-                minimum=1, maximum=8,
-                describe='Roughly. Sets how far back the board reads each scores channel.'),
     # On the placement scale first place is worth the day's whole turnout, so
     # a player who skipped a scored game has already been ranked under
     # everyone in it; on by default, the board says so. A server that reads

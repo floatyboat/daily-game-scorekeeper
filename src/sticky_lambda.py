@@ -15,7 +15,7 @@ from game_parser import (
 )
 from scoreboard import (
     DISCORD_API_BASE, FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS,
-    make_session, fetch_messages, fetch_channels, merged, reference_date,
+    make_session, fetch_messages, fetch_channels, fetch_day, merged, reference_date,
     is_scoreboard_message,
     is_sticky_message, is_wordle_recap, build_avatar_pool, safe_guild_id,
     by_participation, gather_streaks, guild_aggs, player_aggs_loader, send_commentary,
@@ -454,7 +454,7 @@ def run_guild(cfg, force=False):
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
 
-    by_channel = fetch_channels(_session, channels, limit=200)
+    by_channel = fetch_day(_session, channels, today, tz, cfg['hours_after_midnight'])
     recaps_deleted = delete_recaps(by_channel) if cfg['delete_wordle_recap'] else 0
     messages = merged(by_channel)
 

@@ -16,7 +16,7 @@ from game_parser import (
     PLACE_EMOJI, BELOW_PODIUM, POOP_MEDAL, NO_SHOW_SCORE, CHAMPION_EMOJI,
 )
 from scoreboard import (
-    DISCORD_API_BASE, make_session, fetch_messages, fetch_channels, merged,
+    DISCORD_API_BASE, make_session, fetch_messages, fetch_day, merged,
     reference_date, parse_results, build_avatar_pool, build_name_map, safe_guild_id,
     gather_streaks, gather_player_stats, is_sticky_message, bot_standing,
     missing_permissions, listing, permission_list,
@@ -79,15 +79,16 @@ def guild_cfg(guild_id, strict=False):
 
 
 def fetch_today_results(channel_id, cfg):
-    """Fetch one page of each scores channel's history and parse today's game
-    results.
+    """Read today's messages in each scores channel (scoreboard.fetch_day) and
+    parse today's game results.
 
     Shared by the Scores and Play buttons and /stats, so all three reflect the
     same live view of the server's day: every scores channel, wherever the view
     was opened. A server that has never picked a channel reads the one the
-    view was opened in, channel_id. One page each (limit=100) keeps the call
-    near Discord's 3-second interaction-response budget; the daily summary
-    lambda is the source of truth for the full archive, this is a live preview.
+    view was opened in, channel_id. The read is a page a channel on most
+    servers' days; a deferred view has no 3-second clock to beat anyway, and
+    the daily summary lambda is the source of truth for the full archive, this
+    a live preview.
 
     Returns (results, puzzle_numbers, today, rotation, names) -- rotation is
     store.current_rotation's key list for today, or None when the day is
@@ -97,8 +98,8 @@ def fetch_today_results(channel_id, cfg):
     tz = ZoneInfo(cfg['timezone'])
     today = reference_date(datetime.now(tz), tz, cfg['hours_after_midnight'])
     rotation = store.current_rotation(cfg, store.day_str(today))
-    messages = merged(fetch_channels(_session, store.input_channels(cfg) or [channel_id],
-                                     limit=100))
+    messages = merged(fetch_day(_session, store.input_channels(cfg) or [channel_id], today, tz,
+                                cfg['hours_after_midnight']))
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
     avatar_pool = build_avatar_pool(_session, messages, checker, cfg['guild_id'])

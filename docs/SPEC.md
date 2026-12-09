@@ -51,7 +51,6 @@ GUILDS                      GUILD#<guild_id>   per-server config: board_channel_
                                                extra_input_channel_ids, timezone,
                                                hours_after_midnight, post_hour,
                                                time_window_hours, minimum_players,
-                                               hundreds_of_messages,
                                                daily_enabled, sticky_enabled,
                                                sticky_games, sticky_crown,
                                                delete_wordle_recap,
@@ -165,7 +164,6 @@ few enough values is a menu, anything else a text box.
 | `minimum_players` | Board | `1` | Games with fewer players are hidden and score nobody |
 | `rotation_off_mode` | Board | `shown` | Board display of off-rotation plays: `shown` below the scored games, or `hidden` |
 | `pin_keep_days` | Board | `30` | Days of boards kept pinned (1–`PIN_CAP`); older ones are unpinned |
-| `hundreds_of_messages` | Board | `1` | The busiest scores channel's volume (1–8), sets the fetch depth in each |
 | `daily_shame` | Board | `true` | Whether the posted board lists who skipped each scored game as a 💩 DNF, on the placement scale only |
 | `rotation_count` | Rotation | `5` | Games in the daily rotation, fixed games included; the upper bound is `len(GAME_SPECS)` (currently 29), so adding a game widens it; the form offers a menu while the values fit in one (25 games or fewer) and a text box past that, as now, and reads either shape back |
 | `rotation_mode` | Rotation | `swap` | `swap` replaces under-played members, `random` re-draws daily |
@@ -200,10 +198,18 @@ everything stays the default path and a second channel the override; the comment
 the board-refused note go wherever the sticky does. Results are read from every channel
 the bot is pointed at (`store.input_channels`): the board channel, the sticky's, and up to
 `MAX_EXTRA_INPUTS` more scores channels from the Basics form, where the bot reacts,
-strips link previews and replies to results, and posts nothing else. Each is read to the same depth
-(`hundreds_of_messages`), and the reads are merged newest first by snowflake id and
-parsed as one (`scoreboard.fetch_channels`, `merged`), so a player's earliest result in a
-game counts wherever it was posted. A channel Discord refuses or no longer has (403, 404)
+strips link previews and replies to results, and posts nothing else. Each is read by
+time, not by count (`scoreboard.fetch_day`): every message from a day before the day being
+read opens (`READ_LEAD`) up to now, paging back from the newest until a page passes that
+moment, which a message's snowflake id gives away. A day before, because most games match
+a result on its puzzle number, and a puzzle comes out at midnight where its player is, up
+to a day ahead of the server's clock; up to now, because a result posted late counts too.
+So a busy channel and a quiet one are each read exactly as far back as the day needs,
+which on most servers' days is one page a channel. `DAY_READ_CAP` (1,000 messages, ten
+pages) bounds any one channel, and since the read pages back from the newest, a read that
+reaches it loses its oldest messages, never its newest. The reads are merged newest first
+by snowflake id and parsed as one (`merged`), so a player's earliest result in a game
+counts wherever it was posted. A channel Discord refuses or no longer has (403, 404)
 is left out of the read rather than failing it: a scores channel an admin has since
 locked or deleted costs only its own results.
 
@@ -1141,8 +1147,8 @@ retroactively.
 - **Test mode never writes.** It reads the real table and parses the real scores channels, so
   the board it renders is exactly the live one, but no `DAY#` archive, aggregate, rotation or
   `last_posted_day` is touched. `write_day`'s `put_item` is unconditional, so a test parse
-  made after the scores channels scrolled past the fetch window would otherwise replace a
-  complete archived day with a partial one.
+  made later, after results were edited or deleted or past a channel's read cap, would
+  otherwise replace a complete archived day with a different one.
 - **`days_back` picks the scored day**, counting back from the guild's current day: `1` (the
   default, and the only value the schedule uses) is the closed day. `0` scores today so far —
   a preview, never persisted whether or not it is a test, because an open day must not be

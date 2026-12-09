@@ -180,9 +180,8 @@ one long form. Defaults in parentheses.
   plays outside the day's rotation below the scored games for zero points, or leaves them
   off — either way they're archived, keep streaks alive, and still count toward rotating
   in. **Days of boards kept pinned** (`30`, up to 250) shares the channel's pin limit with
-  everything else pinned there. **Messages a day in the busiest scores channel** (about
-  `100`) sets how far back the board reads in each one. **DNF lines**
-  (on) fills each scored game out to the day's full turnout: whoever skipped it is listed
+  everything else pinned there. **DNF lines** (on) fills each scored game out to the
+  day's full turnout: whoever skipped it is listed
   below everyone who played as a 💩 DNF, which is where the default points scale already
   ranked them. Presentation only — the same scale pays the same points either way — and
   it does nothing under `per game` or `off` scoring, which never rank a player who didn't
