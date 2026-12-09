@@ -34,6 +34,7 @@ and the bot picks it up.
 | Game | Link | In the rotation and on `/play` by default |
 |---|---|---|
 | Bandle | https://bandle.app/daily | yes |
+| Biscuit | https://biscuit.puckdoku.com | no |
 | Chainle | https://chainle.io | yes |
 | Chronophoto | https://www.chronophoto.app/?mode=daily | yes |
 | Color | https://dialed.gg/color?d=1 | yes |
@@ -57,6 +58,7 @@ and the bot picks it up.
 | Size It Up | https://magnitudle.com/size-it-up | no |
 | Sound | https://dialed.gg/sound?d=1 | no |
 | Sports Connections | https://www.nytimes.com/athletic/connections-sports-edition | yes |
+| Targon Climb | https://targonclimb.com | no |
 | Travle | https://travle.earth | yes |
 | Wordle | https://www.nytimes.com/games/wordle | yes |
 | Worldle | https://worldlegame.io | no |

@@ -142,7 +142,7 @@ SWEEP_MIN_GAMES = 3
 # ask: fewer guesses, mistakes or hints, a travle closer to a Perfect, a higher
 # score short of the game's ceiling, or a golf tally above 0 (beatable says
 # where each tops out).
-TIE_METRICS = ('guesses', 'connections', 'cryptic', 'travle', 'score', 'golf')
+TIE_METRICS = ('guesses', 'connections', 'cryptic', 'travle', 'score', 'golf', 'beat')
 
 
 @dataclass
@@ -378,6 +378,8 @@ def short_score(game, score):
         # The in-order checks break ties at the same +N, so they are part of
         # what is tied: the line reads like the board lines it names.
         return format_travle_score(score)
+    if game.metric == 'beat':
+        return str(score[0])   # the points, as its board line prints them
     return str(score)   # score, golf: the bare number, as the board line prints it
 
 
@@ -410,15 +412,18 @@ def standings(tick):
 
 
 def top_of(tick, game):
-    """(best score, [players on it]) in `game` so far, poops aside, or
+    """(best score, [players level with it]) in `game` so far, poops aside, or
     (None, []) while nobody has a result that counts. The one reading of who
-    is 1st that the sweep and the tie share."""
+    is 1st that the sweep and the tie share. Level is by the ranking rule, as
+    on the board, so what a score carries beside its rank (a beat game's
+    share of the field) never splits a tie."""
     scores = {u: s for u, s in (tick.results.get(game.key) or {}).items()
               if not is_poop(game.metric, s, game.total)}
     if not scores:
         return None, []
     best = min(scores.values(), key=lambda s: score_sort_key(game.metric, s))
-    return best, sorted(u for u, s in scores.items() if s == best)
+    level = score_sort_key(game.metric, best)
+    return best, sorted(u for u, s in scores.items() if score_sort_key(game.metric, s) == level)
 
 
 def sole_first(tick, game):
@@ -1085,12 +1090,12 @@ def sample_tie(tick):
     if not games:
         return []
     g = games[0]
-    # A score game's scale is its own (5 greens, 100%, 5000 points), so its
-    # sample sits at four fifths of the ceiling rather than at a fixed number.
-    # A golf tally has no ceiling to take a share of; it counts down to 0.
+    # A score or beat game's scale is its own (5 greens, 100%, 5000 points), so
+    # its sample sits at four fifths of the ceiling rather than at a fixed
+    # number. A golf tally has no ceiling to take a share of; it counts down to 0.
     score = {'guesses': 4, 'connections': (1, 4), 'cryptic': (2, 2, 0, 0, 0),
              'travle': (0, 1, 0, -3), 'golf': 40,
-             'score': g.total * 4 // 5}[g.metric]
+             'score': g.total * 4 // 5, 'beat': (g.total * 4 // 5, 80)}[g.metric]
     return [{'id': 'tie:sample', 'game': g.key, 'players': [a, b], 'score': score,
              'payout': on_offer(tick, g)}]
 

@@ -504,7 +504,8 @@ class GameSpec:
                 stops being good, for the reaction the sticky pass puts on
                 it (performance_tier). Both are in the metric's own number --
                 guesses, connections mistakes, time and timed_win seconds,
-                travle +N, fermi the percentile its share reports, score, golf
+                travle +N, fermi the percentile its share reports, beat the
+                share of the day's players its share says it beat, score, golf
                 and maptap the points themselves -- so a breakpoint reads in the
                 same units as the board line beside it. Lower is better, except
                 for the metrics that count upward (HIGHER_IS_BETTER). A score
@@ -814,6 +815,60 @@ def _parse_fermi(m, content):
             float(pct) if pct is not None else None), {}
 
 
+def _standing_line(pattern, m, content, link):
+    """The line where a beat game's share says how much of the day's field it
+    beat, matched by `pattern`, or None for a share without one.
+
+    The line sits between the result `m` matched and the site's `link`, so
+    only that stretch is read: nothing pasted after the share can stand in
+    for it.
+    """
+    return pattern.search(content[m.end():].split(link, 1)[0])
+
+
+# The standing line a Targon Climb share closes on once five players have
+# finished the day: the share of them the climb beat, or the top spot outright.
+_TARGONCLIMB_STANDING = re.compile(r'Higher than (\d+)% of players|(Highest) climb of the day',
+                                   re.IGNORECASE)
+
+
+def _parse_targonclimb(m, content):
+    """(metres, share of the day's players beaten) -- the beat metric's two
+    halves: the climb ranks, its standing tiers (performance_tier).
+
+    The standing line comes after the lines saying where the climb got to.
+    'Highest climb of the day so far' is the whole field beaten. A share made
+    before five players had finished, or while the site's standings were
+    down, has no standing line at all; it still scores, it just has no tier.
+    """
+    standing = _standing_line(_TARGONCLIMB_STANDING, m, content, 'targonclimb.com')
+    if standing is None:
+        beaten = None
+    elif standing.group(2):
+        beaten = 100
+    else:
+        beaten = int(standing.group(1))
+    return (int(m.group(1).replace(',', '')), beaten), {}
+
+
+# The line a Chainle share carries under its tally once twelve players have
+# finished the day: the share of them it beat.
+_CHAINLE_STANDING = re.compile(r'Beat (\d+)% of players', re.IGNORECASE)
+
+
+def _parse_chainle(m, content):
+    """(points, share of the day's players beaten) -- the beat metric's two
+    halves, as with Targon Climb: the tally ranks, its standing tiers.
+
+    The site prints the standing only once twelve players have finished the
+    day, and only above 0%, so a share without one may be the first of a small
+    field or the last of a big one; it still scores, it just has no tier.
+    """
+    standing = _standing_line(_CHAINLE_STANDING, m, content, 'chainle.io')
+    return (int(m.group(1).replace(',', '')),
+            int(standing.group(1)) if standing else None), {}
+
+
 # Costcodle's guess limit. Shared by the Costcodle game spec and its extractor,
 # which scores a price that was never landed as one guess past it.
 COSTCODLE_TOTAL = 6
@@ -1108,16 +1163,19 @@ GAME_SPECS = [
         parse=lambda m, c: (int(m.group(1)), {}),
     ),
     GameSpec(
-        key='chainle', emoji='⛓️', title='Chainle', metric='score',
+        key='chainle', emoji='⛓️', title='Chainle', metric='beat',
         total=5000, url='https://chainle.io',
-        breakpoints=(3250, 2250),
+        breakpoints=(75, 50),
         puzzle=lambda ref: (ref - datetime(2026, 8, 20)).days + 1,
         # Five rounds of finding the word that links the clues, each worth up
         # to 1000 for how well it does, so higher is better, with a ceiling of
         # 5000. As with krillion, the line prints no total: the share text
-        # prints a tally, not a fraction. The breakpoints are the site's own:
-        # its closing verdict says 'Strong links across the game' from 65% of
-        # that ceiling and 'The chain held, mostly' from 45%.
+        # prints a tally, not a fraction. The share also says how the tally
+        # stood among everyone who had finished the day ('Beat 88% of
+        # players'), and that is what tiers the reaction, the beat metric as
+        # with Targon Climb: the tally ranks the board, and beating three
+        # quarters of the field is great, half of it good, and the top 1%
+        # (FIELD_ACE) the ace, as is a perfect 5000.
         #
         # The tally is always grouped the en-US way ('3,040'), whatever the
         # device, so unlike Wordle's number its comma is only ever a comma.
@@ -1126,13 +1184,14 @@ GAME_SPECS = [
         # line under it. So the pattern asks only for the first number after
         # the heading, across a dot or a line break, which both layouts
         # satisfy -- the old one is still what a replay of channel history
-        # (tools/backfill.py) finds.
+        # (tools/backfill.py) finds. The standing line, which the old layout
+        # never had, sits under the heading (_parse_chainle).
         #
         # A game replayed from the site's archive shares this same text under
         # its own day's number, with nothing marking it as a replay, so the
         # number alone is what keeps one off today's board.
         pattern=lambda ref, n: re.compile(rf'Chainle #{n}\b\s*·?\s*(\d[\d,]*)', re.IGNORECASE),
-        parse=lambda m, c: (int(m.group(1).replace(',', '')), {}),
+        parse=_parse_chainle,
     ),
     GameSpec(
         key='costcodle', emoji='🛒', title='Costcodle', metric='guesses',
@@ -1267,6 +1326,65 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(rf'Perceptle #{n}\b[^\n(]*\((\d+)\)',
                                           re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
+    ),
+    GameSpec(
+        key='biscuit', emoji='🏒', title='Biscuit', metric='score',
+        total=710, url='https://biscuit.puckdoku.com', disabled=True,
+        breakpoints=(430, 330), ace=650,
+        puzzle=lambda ref: (ref - datetime(2026, 11, 26)).days + 1,
+        # Seven hockey prompts, 25 seconds each, every answer paid by how few
+        # of the day's players gave it: 100 for the one hardly anybody found,
+        # down to 5 for one half the rink shot, nothing when the clock runs
+        # out. A closing shootout, a guess at a number, adds up to 10 more. So
+        # higher is better, with a ceiling of 710, out of reach in practice.
+        # The tiers are the site's own bands, named for how far the puck
+        # flies: Hall of Famer from 650 is the ace (`ace`), Out of Town from
+        # 430 great and Left the Building from 330 good.
+        #
+        # The heading carries the whole result ('BISCUIT #11 — 556 / 710'),
+        # and the line under it names the band and how the game was played. A
+        # game replayed from the archive marks its heading ('BISCUIT #5
+        # (archive) —'), which the pattern refuses by wanting the dash straight
+        # after the number. A game played with the clock switched off ends
+        # that line with ' · no clock'; the site keeps those off its own
+        # leaderboard, and the parse declines them for the same reason.
+        #
+        # The site puts each new game up by hand in the late afternoon,
+        # Toronto time, so a game shared after that already carries the next
+        # day's number and lands on the next day's board. The count runs from
+        # 26 November 2026, the day the first game closed.
+        pattern=lambda ref, n: re.compile(
+            rf'BISCUIT #{n}\s*[—–-]\s*(\d+)\s*/\s*\d+\s*([^\n]*)', re.IGNORECASE),
+        parse=lambda m, c: ((None, {}) if 'no clock' in m.group(2).lower()
+                            else (int(m.group(1)), {})),
+    ),
+    GameSpec(
+        key='targonclimb', emoji='🏔️', title='Targon Climb', metric='beat',
+        total=7000, url='https://targonclimb.com', disabled=True,
+        breakpoints=(75, 50),
+        puzzle=lambda ref: (ref - datetime(2026, 11, 12)).days + 1,
+        # Seven League of Legends prompts, each answered with anything that
+        # fits and paid in metres by how rare the answer is: 1000 for the
+        # day's deepest cut, down to 100 for the commonest, nothing for a miss.
+        # So higher is better, with a ceiling of 7000, seven deepest cuts. The
+        # share also says how the climb stood among everyone who had finished
+        # the day ('Higher than 61% of players today'), and both are kept, as
+        # with fermi: the metres rank the board, the share of the field tiers
+        # the reaction, which is the beat metric. Its breakpoints are fermi's
+        # read the other way up: beating three quarters of the field is great,
+        # half of it good, and the top 1% (FIELD_ACE) the ace, as is a perfect
+        # 7000.
+        #
+        # The heading carries the climb ('Targon Climb #27 · 1,950 m', the
+        # metres always grouped with a comma), and the standing line comes
+        # after the lines saying where it got to (_parse_targonclimb). A
+        # practice climb heads its share 'Targon Climb practice' with no number
+        # to match, and a past climb replayed from the archive shares under its
+        # own day's number, which alone keeps it off today's board. The number
+        # turns over at the player's own midnight.
+        pattern=lambda ref, n: re.compile(rf'Targon Climb #{n}\b\s*·?\s*(\d[\d,]*)\s*m\b',
+                                          re.IGNORECASE),
+        parse=_parse_targonclimb,
     ),
 ]
 
@@ -1487,6 +1605,12 @@ def score_sort_key(metric, score):
         # merge players the multiple separates, and a share that carried none
         # would have nothing to compare.
         return score[0]
+    if metric == 'beat':
+        # The points alone. The share of the field beside them is a snapshot
+        # of whoever had finished when the player shared, so two players level
+        # on points are level however the field grew between their posts --
+        # and a share made before there was a field has none to compare.
+        return -score[0]
     if metric == 'cryptic':
         # The four numbers the board ranks on. The par difference beside them
         # is the day's, not the player's -- every share that day reports the
@@ -1525,7 +1649,7 @@ def is_poop(metric, score, total):
         return bool(total > 0 and score > total)
     if metric == 'score':
         return score == 0
-    if metric == 'maptap':
+    if metric in ('maptap', 'beat'):
         return score[0] == 0
     if metric == 'travle':
         return score[0] == 2
@@ -1551,10 +1675,11 @@ def is_poop(metric, score, total):
 ACED, GREAT, GOOD, ROUGH, POOP = 'aced', 'great', 'good', 'rough', 'poop'
 
 # The metrics that count upward, whose breakpoints are therefore read the other
-# way round. They are in the game's own points either way, like every other
-# metric's: what a number means is a question about one game -- 45 is a great
-# Color and a hopeless Krillion -- and breakpoints have always been per game.
-HIGHER_IS_BETTER = ('score', 'maptap')
+# way round. They are in the game's own numbers either way, like every other
+# metric's -- its points, or for beat the share of the field it beat: what a
+# number means is a question about one game -- 45 is a great Color and a
+# hopeless Krillion -- and breakpoints have always been per game.
+HIGHER_IS_BETTER = ('score', 'maptap', 'beat')
 
 # The board's podium: the day's winner and each game's top three.
 MEDALS = ('\U0001F451', '\U0001F948', '\U0001F949')
@@ -1603,10 +1728,12 @@ TIER_EMOJI = {
 }
 BELOW_PODIUM = '\U0001F44D'
 
-# Where a fermi result stops being merely great and becomes its ace: a finish in
-# the world's top 1%, the closest a game scored against everyone who played it
-# comes to the perfect round the other games ace on.
-FERMI_ACE = 1
+# Where a result measured against the day's whole field stops being merely
+# great and becomes its ace: a finish in the top 1% -- fermi's percentile at 1
+# or under, a beat game's share of the field beaten at 99 or over -- the closest
+# a game scored against everyone who played it comes to the perfect round the
+# other games ace on.
+FIELD_ACE = 1
 
 # Where a clock stops being merely quick and becomes an ace. A timed game has
 # no perfect round to reach for, so its ace is a time: Pips inside two minutes,
@@ -1638,10 +1765,11 @@ def performance_tier(game, score):
     POOP is is_poop, so the reaction and the board's medal can't disagree.
     ACED is the best a game has to offer, which is a different thing in each:
     a guesses game in one, a connections grid solved vertically, a travle
-    Perfect, a cryptic with no hints at all, a score or maptap result at its
-    ceiling (`total`) or at the `ace` its spec sets below a ceiling out of
-    reach, a golf tally of 0, a fermi in the world's top 1% (FERMI_ACE), a
-    clock under TIME_ACE_SECONDS or, on a win, TIMED_WIN_ACE_SECONDS.
+    Perfect, a cryptic with no hints at all, a score, maptap or beat result at
+    its ceiling (`total`) or at the `ace` its spec sets below a ceiling out of
+    reach, a golf tally of 0, a fermi or beat result in the field's top 1%
+    (FIELD_ACE), a clock under TIME_ACE_SECONDS or, on a win,
+    TIMED_WIN_ACE_SECONDS.
 
     Minute Cryptic is then tiered on the day's community par -- under it GREAT,
     level GOOD, over it ROUGH -- since a puzzle that sets its own hint count
@@ -1662,7 +1790,8 @@ def performance_tier(game, score):
             or (metric in HIGHER_IS_BETTER and ace_at
                 and (score if metric == 'score' else score[0]) >= ace_at)
             or (metric == 'golf' and score == 0)
-            or (metric == 'fermi' and score[1] is not None and score[1] <= FERMI_ACE)
+            or (metric == 'fermi' and score[1] is not None and score[1] <= FIELD_ACE)
+            or (metric == 'beat' and score[1] is not None and score[1] >= 100 - FIELD_ACE)
             or (metric == 'time' and score <= TIME_ACE_SECONDS)
             or (metric == 'timed_win' and not score[2]
                 and score[3] <= TIMED_WIN_ACE_SECONDS)):
@@ -1681,7 +1810,16 @@ def performance_tier(game, score):
         return None
     great, good = game.breakpoints
     if metric in HIGHER_IS_BETTER:
-        value = score if metric == 'score' else score[0]
+        if metric == 'beat':
+            # The share of the field, not the points: the points' scale belongs
+            # to the day's prompts, the share to the player, as with fermi's
+            # percentile. A share made before there was a field to beat leaves
+            # the result untiered rather than guessed at.
+            if score[1] is None:
+                return None
+            value = score[1]
+        else:
+            value = score if metric == 'score' else score[0]
         return GREAT if value >= great else GOOD if value >= good else ROUGH
     if metric == 'travle':
         if score[0] > 0:
@@ -1800,6 +1938,9 @@ def compute_points(results, games, minimum_players=1, first_place_points=None):
 
         players = sorted(results[game_key].items(),
                          key=lambda x: score_sort_key(metric, x[1]))
+        # Ties by the ranking rule rather than by the score itself, which can
+        # carry what ranking ignores (a beat game's share of the field).
+        ranks = [score_sort_key(metric, score) for _, score in players]
 
         n = len(players)
 
@@ -1810,7 +1951,7 @@ def compute_points(results, games, minimum_players=1, first_place_points=None):
 
             # Collect tied players
             j = i + 1
-            while j < len(players) and players[j][1] == current_score:
+            while j < len(players) and ranks[j] == ranks[i]:
                 j += 1
 
             # A poop holds its place but earns nothing.
@@ -2132,20 +2273,18 @@ def _format_game_players(game_scores, metric, total, names=None,
         return lines + no_show_line()
 
     players = sorted(game_scores.items(), key=lambda x: score_sort_key(metric, x[1]))
+    # Ties by the ranking rule, exactly as compute_points groups them.
+    ranks = [score_sort_key(metric, score) for _, score in players]
 
-    rank = 0
-    prev_score = None
     i = 0
 
     while i < len(players):
         current_score = players[i][1]
-
-        if current_score != prev_score:
-            rank = i + 1
+        rank = i + 1
 
         tied_players = [mention(players[i][0], rank)]
         j = i + 1
-        while j < len(players) and players[j][1] == current_score:
+        while j < len(players) and ranks[j] == ranks[i]:
             tied_players.append(mention(players[j][0], rank))
             j += 1
 
@@ -2190,11 +2329,11 @@ def _format_game_players(game_scores, metric, total, names=None,
             score_str = f"{hints}{out_of}"
             if letters:
                 score_str += f" ({letters} letter" + ("s)" if letters != 1 else ")")
-        elif metric == 'fermi':
-            # The multiple the share leads with. The percentile rides along in
-            # the score for the reaction's sake, and stays off the line: it is
-            # the same result said twice, and the world's field is not what
-            # this board ranks.
+        elif metric in ('fermi', 'beat'):
+            # The number the share leads with: fermi's multiple, a beat game's
+            # points. The share of the field rides along in the score for the
+            # reaction's sake, and stays off the line: it is the same result
+            # said twice, and the world's field is not what this board ranks.
             score_str = f'{current_score[0]}'
         else:  # guesses -- a plain number, lower wins
             if total and current_score > total:
@@ -2205,7 +2344,6 @@ def _format_game_players(game_scores, metric, total, names=None,
         lines += f'{medal}'
         lines += f"{players_str}: {score_str}\n"
 
-        prev_score = current_score
         i = j
 
     return lines + no_show_line()
