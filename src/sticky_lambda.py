@@ -15,7 +15,8 @@ from game_parser import (
 )
 from scoreboard import (
     DISCORD_API_BASE, FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS,
-    make_session, fetch_messages, reference_date, is_scoreboard_message,
+    make_session, fetch_messages, fetch_channels, merged, reference_date,
+    is_scoreboard_message,
     is_sticky_message, is_wordle_recap, build_avatar_pool, safe_guild_id,
     by_participation, gather_streaks, guild_aggs, player_aggs_loader, send_commentary,
     PLAY_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
@@ -88,8 +89,9 @@ def delete_message(channel_id, message_id):
     return r.ok or r.status_code == 404
 
 
-def suppress_embeds(channel_id, message):
-    """Strip URL previews on a matched game-score message.
+def suppress_embeds(message):
+    """Strip URL previews on a matched game-score message, in whichever scores
+    channel it was posted.
 
     Per game, via the server's Strip link previews setting
     (store.STRIP_PREVIEWS) -- run_guild owns that gate and this stays the
@@ -103,7 +105,7 @@ def suppress_embeds(channel_id, message):
     flags = message.get('flags') or 0
     if flags & FLAG_SUPPRESS_EMBEDS:
         return False
-    url = f'{DISCORD_API_BASE}/channels/{channel_id}/messages/{message["id"]}'
+    url = f'{DISCORD_API_BASE}/channels/{message["channel_id"]}/messages/{message["id"]}'
     r = _session.patch(url, json={'flags': flags | FLAG_SUPPRESS_EMBEDS})
     return r.ok
 
@@ -118,26 +120,36 @@ REACTION_WINDOW = timedelta(minutes=20)
 REACTIONS_PER_PASS = 20
 
 
-def react_to_results(channel_id, posts, games, now, react_keys=None):
-    """React to fresh results with how they went and where they placed.
+def react_to_results(posts, games, now, react_keys=None):
+    """React to fresh results with how they went and where they placed, each in
+    the scores channel it was posted in.
 
     posts is every (msg, game_key, user_id, score) the pass matched, newest
     first as fetched, and games the day's games with this parse's totals. They
     are walked oldest first, so a result's place counts only what was already
-    in when it was posted, and only a player's first result in a game counts
-    -- the one the board keeps -- so a repost gets nothing. The Wordle app's own
-    messages count toward places but get no reaction: several players share
-    one, and the app keeps editing it. react_keys, when given, limits the
-    reactions (never the places) to those games: the ones the server has
-    Reactions on for.
+    in when it was posted, wherever it was posted, and only a player's first
+    result in a game counts -- the one the board keeps -- so a repost gets
+    nothing. The Wordle app's own messages count toward places but get no
+    reaction: several players share one, and the app keeps editing it.
+    react_keys, when given, limits the reactions (never the places) to those
+    games: the ones the server has Reactions on for.
 
     Stateless, like suppress_embeds: an emoji the bot already has on a message
-    is skipped, so the passes that see a result again add nothing. Returns a
-    note for the pass summary.
+    is skipped, so the passes that see a result again add nothing. A channel
+    that turns a reaction away (no Add Reactions there) gets no more this
+    pass, and the rest carry on. Returns a note for the pass summary.
     """
     by_key = {g.key: g for g in games}
     seen = defaultdict(dict)    # game_key -> {uid: score}, first results so far
+    refused = set()             # channels that answered a reaction with a 403
     added = sent = 0
+
+    def summary(stop=None):
+        parts = [f'reactions: {added} added']
+        if refused:
+            parts.append(f'missing Add Reactions in {len(refused)} channel(s)')
+        return ', '.join(parts + [stop] if stop else parts)
+
     for msg, game_key, uid, score in reversed(posts):
         game = by_key.get(game_key)
         earlier = seen[game_key]
@@ -145,7 +157,8 @@ def react_to_results(channel_id, posts, games, now, react_keys=None):
             continue
         place = place_at_post(game.metric, score, list(earlier.values()))
         earlier[uid] = score
-        if (msg['author']['id'] == WORDLE_BOT_ID
+        channel_id = msg['channel_id']
+        if (msg['author']['id'] == WORDLE_BOT_ID or channel_id in refused
                 or (react_keys is not None and game_key not in react_keys)
                 or now - datetime.fromisoformat(msg['timestamp']) > REACTION_WINDOW):
             continue
@@ -158,16 +171,17 @@ def react_to_results(channel_id, posts, games, now, react_keys=None):
             if emoji in mine:
                 continue
             if sent == REACTIONS_PER_PASS:
-                return f'reactions: {added} added, capped'
+                return summary('capped')
             sent += 1
             r = _session.put(f'{DISCORD_API_BASE}/channels/{channel_id}/messages/'
                              f'{msg["id"]}/reactions/{quote(emoji)}/@me')
             if r.status_code == 403:
-                return f'reactions: {added} added, missing Add Reactions'
+                refused.add(channel_id)
+                break
             if not r.ok:
-                return f'reactions: {added} added, stopped on {r.status_code}'
+                return summary(f'stopped on {r.status_code}')
             added += 1
-    return f'reactions: {added} added'
+    return summary()
 
 
 def find_stickies(messages):
@@ -183,11 +197,13 @@ def find_stickies(messages):
     return [m for m in messages if is_sticky_message(m, DISCORD_BOT_ID)]
 
 
-def find_latest_scoreboard_id(messages):
-    for msg in messages:
-        if is_scoreboard_message(msg):
-            return msg['id']
-    return None
+def board_link(channel_id, messages):
+    """A link to the newest board among `messages`, the board channel's, or
+    None when none of them is one."""
+    board = next((m for m in messages if is_scoreboard_message(m)), None)
+    # Discord's client routes by channel_id/message_id; the guild slot accepts
+    # @me even for guild messages.
+    return f'https://discord.com/channels/@me/{channel_id}/{board["id"]}' if board else None
 
 
 def _button_identity(rows):
@@ -273,8 +289,9 @@ def build_sticky_content(results, server_streak=0, crown=()):
 
 
 def update_sticky(channel_id, channel_messages, results, server_streak=0,
-                  link_yesterday=True, game_buttons=(), crown=()):
-    """Maintain exactly one sticky at the bottom of channel_id.
+                  yesterday_url=None, game_buttons=(), crown=()):
+    """Maintain exactly one sticky at the bottom of channel_id, the sticky's
+    channel, whose newest messages channel_messages are.
 
     No-op only when a single sticky is already the most recent message AND both
     its content and its buttons match what we'd render now — content comparison
@@ -284,10 +301,8 @@ def update_sticky(channel_id, channel_messages, results, server_streak=0,
     stale behind a freshly posted scoreboard, or a shortcut row the day's plays
     have since reordered (or an admin has resized in /setup).
 
-    link_yesterday=False (the guild has the daily scoreboard disabled, or the
-    board covering the day before this one has not posted yet) drops the
-    Yesterday button even when an old board is still in the channel — the
-    freshest link would only ever point at a stale day.
+    yesterday_url is the board the Yesterday button opens, or None for no
+    button (see run_guild for when there is one).
 
     Otherwise delete *every* existing sticky before posting a fresh one. The
     morning scoreboard de-positions the sticky and staleness forces a repost; a
@@ -298,14 +313,6 @@ def update_sticky(channel_id, channel_messages, results, server_streak=0,
     """
     stickies = find_stickies(channel_messages)
     content = build_sticky_content(results, server_streak, crown)
-
-    yesterday_url = None
-    if link_yesterday:
-        scoreboard_id = find_latest_scoreboard_id(channel_messages)
-        if scoreboard_id:
-            # Discord's client routes by channel_id/message_id; the guild slot
-            # accepts @me even for guild messages.
-            yesterday_url = f'https://discord.com/channels/@me/{channel_id}/{scoreboard_id}'
     components = build_sticky_components(yesterday_url, game_buttons)
 
     if (len(stickies) == 1 and channel_messages
@@ -334,10 +341,9 @@ def update_sticky(channel_id, channel_messages, results, server_streak=0,
 def run_commentary(cfg, now_local, day, messages, results, puzzle_numbers, posts,
                    streaks, force):
     """One STICKY-cadence commentary pass over what run_guild has already
-    parsed (commentary.py decides; this is the I/O around it). A post it makes
-    is put at the head of `messages`, so update_sticky sees the channel as it
-    now is and settles the sticky beneath the post in this same pass. Test
-    runs (force) read the real state but record nothing. Returns a note."""
+    parsed (commentary.py decides; this is the I/O around it), posting in the
+    sticky's channel. Test runs (force) read the real state but record
+    nothing. Returns a note, and the message it posted or None."""
     gid = cfg['guild_id']
     state = store.get_commentary(gid, day)
     tick = commentary.make_tick(cfg, now_local, messages, results, puzzle_numbers, posts,
@@ -345,22 +351,23 @@ def run_commentary(cfg, now_local, day, messages, results, puzzle_numbers, posts
                                 DISCORD_BOT_ID)
     post = commentary.evaluate(tick, commentary.STICKY)
     if not post:
-        return f"commentary: {commentary.blocked(tick) or 'quiet'}"
+        return f"commentary: {commentary.blocked(tick) or 'quiet'}", None
     # Record BEFORE posting: two passes share this state, and a post whose
     # record failed would be re-detected and said again the next time a human
     # posts, whereas a recorded post that failed to send is merely lost. A
     # record that raises here therefore also stops the post.
     if not force:
         store.record_commentary(gid, day, post.event_ids)
-    messages.insert(0, send_commentary(_session, cfg['input_channel_id'], post))
-    return f'commentary: posted {post.kind}'
+    sent = send_commentary(_session, store.sticky_channel(cfg), post)
+    return f'commentary: posted {post.kind}', sent
 
 
 # One entry per guild whose last pass ended settled; run_guild's probe uses it
 # to skip the full pass while nothing has moved. Process-lifetime state: the
 # every-minute schedule keeps this container warm, so entries usually survive
-# from one tick to the next and the common case collapses to one tiny fetch.
-_probe_state = {}   # guild_id -> {'fingerprint', 'newest_id', 'expires'}
+# from one tick to the next and the common case collapses to one tiny fetch
+# per scores channel.
+_probe_state = {}   # guild_id -> {'fingerprint', 'newest', 'expires'}
 PROBE_MAX_AGE = 600
 PROBE_UNCHANGED = 'unchanged (probe)'
 
@@ -369,8 +376,40 @@ PROBE_UNCHANGED = 'unchanged (probe)'
 DEADLINE_MARGIN_MS = 8000
 
 
+def newest_ids(by_channel):
+    """{channel_id: id of its newest message, or None for an empty channel}."""
+    return {cid: msgs[0]['id'] if msgs else None for cid, msgs in by_channel.items()}
+
+
+def delete_recaps(by_channel):
+    """The opt-in cleanup: delete the Wordle app's daily recap from every scores
+    channel it landed in, and from the lists in hand. Returns how many went.
+
+    The recap restates yesterday's results and streak, which this bot's own
+    board and flair already cover, and pings the players it names -- so a
+    guild can have this pass delete it on sight (needs MANAGE_MESSAGES, like
+    suppress_embeds). Deleted recaps leave the working lists too: the recap
+    typically lands right on top of a settled sticky, and once it is gone the
+    sticky really is the newest message again, so update_sticky can settle
+    without a repost. A failed delete stays in the list and the sticky reposts
+    below it, exactly as with any other message.
+    """
+    deleted = 0
+    for channel_id, messages in by_channel.items():
+        kept = []
+        for msg in messages:
+            if is_wordle_recap(msg) and delete_message(channel_id, msg['id']):
+                deleted += 1
+            else:
+                kept.append(msg)
+        by_channel[channel_id] = kept
+    return deleted
+
+
 def run_guild(cfg, force=False):
-    """One guild's sticky pass: parse today's plays and settle the sticky.
+    """One guild's sticky pass: parse today's plays across its scores channels,
+    react to each result and strip its link preview where it was posted, and
+    settle the sticky in the one channel of them it lives in.
 
     Runs around the clock. The day it tracks is whichever one reference_date
     says is open, so the sticky rolls over at the guild's DAY START -- back to
@@ -380,17 +419,19 @@ def run_guild(cfg, force=False):
     yesterday's board has not posted yet; the only thing in the sticky that
     depends on the board is the Yesterday link, and it gates itself below.
     """
-    channel_id = cfg['input_channel_id']
+    sticky, board = store.sticky_channel(cfg), cfg[store.BOARD_CHANNEL]
+    channels = store.input_channels(cfg)
     tz = ZoneInfo(cfg['timezone'])
     now_local = datetime.now(tz)
 
     today = reference_date(now_local, tz, cfg['hours_after_midnight'])
 
     # Probe short-circuit: when the last full pass left the sticky settled and
-    # neither the date nor the config has moved, a single-message fetch proving
-    # "the newest message is still the settled sticky" also proves the parse
-    # could not have changed -- no new plays, same window, same games -- so the
-    # 200-message fetch, the regex pass, and the streak read are all skipped.
+    # neither the date nor the config has moved, a single-message fetch per
+    # scores channel proving "the newest message is still the one the pass
+    # left there" -- the settled sticky, in the sticky's own -- also proves the
+    # parse could not have changed: no new plays, same window, same games. So
+    # the full fetches, the regex pass, and the streak read are all skipped.
     # Bounded by PROBE_MAX_AGE so what a head probe can't see (an edit or
     # deletion of an older message, a changed avatar) still heals within
     # minutes rather than waiting on the next new message.
@@ -399,10 +440,9 @@ def run_guild(cfg, force=False):
     fingerprint = f"{today_day} {json.dumps(cfg, sort_keys=True, default=str)}"
     state = None if force else _probe_state.get(gid)
     if state and state['fingerprint'] == fingerprint \
-            and state['expires'] > time.monotonic():
-        probe = fetch_messages(_session, channel_id, limit=1)
-        if probe and probe[0]['id'] == state['newest_id']:
-            return PROBE_UNCHANGED
+            and state['expires'] > time.monotonic() \
+            and newest_ids(fetch_channels(_session, channels, limit=1)) == state['newest']:
+        return PROBE_UNCHANGED
     _probe_state.pop(gid, None)
 
     rotation = store.current_rotation(cfg, today_day)
@@ -413,26 +453,11 @@ def run_guild(cfg, force=False):
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
 
-    messages = fetch_messages(_session, channel_id, limit=200)
-
-    # Opt-in cleanup: the Wordle app's daily recap restates yesterday's
-    # results and streak, which this bot's own board and flair already cover,
-    # and pings the players it names -- so a guild can have this pass delete
-    # it on sight (needs MANAGE_MESSAGES, like suppress_embeds). Deleted
-    # recaps leave the working list too: the recap typically lands right on
-    # top of a settled sticky, and once it is gone the sticky really is the
-    # newest message again, so update_sticky can settle without a repost. A
-    # failed delete stays in the list and the sticky reposts below it,
-    # exactly as with any other message.
-    recaps_deleted = 0
-    if cfg['delete_wordle_recap']:
-        kept = []
-        for msg in messages:
-            if is_wordle_recap(msg) and delete_message(channel_id, msg['id']):
-                recaps_deleted += 1
-            else:
-                kept.append(msg)
-        messages = kept
+    by_channel = fetch_channels(_session, channels, limit=200)
+    recaps_deleted = delete_recaps(by_channel) if cfg['delete_wordle_recap'] else 0
+    messages = merged(by_channel)
+    # The sticky's channel alone, which is all update_sticky settles.
+    sticky_messages = by_channel.get(sticky, [])
 
     avatar_pool = build_avatar_pool(_session, messages, checker, cfg['guild_id'])
 
@@ -445,7 +470,7 @@ def run_guild(cfg, force=False):
             continue
         # One game per message: a Wordle app grid lists several players, but
         # every one of them is a Wordle result.
-        if entries[0][0] in strip and suppress_embeds(channel_id, msg):
+        if entries[0][0] in strip and suppress_embeds(msg):
             suppressed += 1
         for game_key, score, metadata, uid_override in entries:
             user_id = uid_override or msg.get('interaction_metadata', {}).get('user', {}).get('id') or msg['author']['id']
@@ -481,28 +506,36 @@ def run_guild(cfg, force=False):
     notes = []
     if cfg['commentary_enabled'] and commentary.enabled_triggers(cfg, commentary.STICKY):
         try:
-            notes.append(run_commentary(cfg, now_local, today_day, messages, results,
-                                        puzzle_numbers, posts, streaks, force))
+            said, sent = run_commentary(cfg, now_local, today_day, messages, results,
+                                        puzzle_numbers, posts, streaks, force)
+            notes.append(said)
+            if sent:
+                # Where update_sticky looks, so it sees the channel as it now is
+                # and settles the sticky beneath the post in this same pass.
+                sticky_messages.insert(0, sent)
         except Exception as e:
             traceback.print_exc()
             notes.append(f'commentary FAILED {type(e).__name__}: {e}')
 
-    # Yesterday links the newest board in the channel, which only covers the
-    # day before this one once today's board has posted -- between day start
-    # and post hour it is still the board for the day before THAT. Drop the
-    # button rather than mislabel it; the next pass picks it up, since
-    # last_posted_day rides in the probe fingerprint. force (test runs) skips
-    # the check like every other timing gate.
+    # Yesterday links the newest board in the board channel, which only covers
+    # the day before this one once today's board has posted -- between day
+    # start and post hour it is still the board for the day before THAT. Drop
+    # the button rather than mislabel it; the next pass picks it up, since
+    # last_posted_day rides in the probe fingerprint. With the board paused
+    # there is no button at all: the freshest board would only ever be a stale
+    # day. force (test runs) skips the timing check like every other timing gate.
     posted_yesterday = (cfg['last_posted_day'] or '') >= store.prev_day_str(today_day)
-    link_yesterday = cfg['daily_enabled'] and (force or posted_yesterday)
-    action = update_sticky(channel_id, messages, results, server_streak,
-                           link_yesterday=link_yesterday,
+    yesterday_url = (board_link(board, by_channel.get(board, ()))
+                     if cfg['daily_enabled'] and (force or posted_yesterday) else None)
+    action = update_sticky(sticky, sticky_messages, results, server_streak,
+                           yesterday_url=yesterday_url,
                            game_buttons=game_buttons,
                            crown=current_crown(cfg, today_day))
     if action == 'unchanged' and not force:
-        # 'unchanged' guarantees messages[0] is the single, settled sticky.
+        # 'unchanged' guarantees the sticky's channel ends on the single,
+        # settled sticky.
         _probe_state[gid] = {'fingerprint': fingerprint,
-                             'newest_id': messages[0]['id'],
+                             'newest': newest_ids(by_channel),
                              'expires': time.monotonic() + PROBE_MAX_AGE}
 
     # Reactions once the sticky has settled: they move no message, so they
@@ -512,7 +545,7 @@ def run_guild(cfg, force=False):
     if cfg['reactions_enabled']:
         try:
             notes.append(react_to_results(
-                channel_id, posts, build_games(puzzle_numbers, counted), now_local,
+                posts, build_games(puzzle_numbers, counted), now_local,
                 set(store.games_with(cfg, store.REACTIONS))))
         except Exception as e:
             traceback.print_exc()
@@ -531,31 +564,31 @@ def lambda_handler(event, context):
     The guild list comes from the table each invocation, so onboarding a
     server (/setup) needs no deploy or schedule change. Test events operate on
     the test channel with a default config so local runs never touch real user
-    messages: {'test': true} plus optional 'channel_id' and any config-field
-    overrides (e.g. 'daily_enabled': false to preview the linkless sticky).
+    messages: {'test': true} plus optional 'channel_id' (the board channel, and
+    so the sticky's) and any config-field overrides (e.g. 'daily_enabled':
+    false to preview the linkless sticky).
     """
     event = event if isinstance(event, dict) else {}
 
     if 'test' in event:
         cfg = store.default_config()
         cfg.update({k: v for k, v in event.items() if k in store.CONFIG_DEFAULTS})
-        cfg['input_channel_id'] = (event.get('channel_id')
-                                   or cfg['input_channel_id']
-                                   or os.getenv('TEST_CHANNEL_ID'))
-        if not cfg['input_channel_id']:
+        board = store.BOARD_CHANNEL
+        cfg[board] = event.get('channel_id') or cfg[board] or os.getenv('TEST_CHANNEL_ID')
+        if not cfg[board]:
             return {'statusCode': 400,
                     'body': json.dumps('test mode needs channel_id in the event '
                                        'or TEST_CHANNEL_ID in the env')}
         # A default config has no guild_id; resolve it from the test channel so
         # run_guild reads it off cfg exactly as it does for a stored config.
-        cfg['guild_id'] = safe_guild_id(_session, cfg['input_channel_id'])
+        cfg['guild_id'] = safe_guild_id(_session, cfg[board])
         result = run_guild(cfg, force=True)
         return {'statusCode': 200, 'body': json.dumps(f'Sticky (test): {result}')}
 
     # missing_since: the bot is not in that guild any more (the daily lambda's
     # hourly reconcile decides this), so there is nothing here to post into.
     configs = [cfg for cfg in store.all_configs()
-               if cfg['sticky_enabled'] and cfg['input_channel_id']
+               if cfg['sticky_enabled'] and cfg[store.BOARD_CHANNEL]
                and not cfg['missing_since']]
     # A different starting guild each minute: if a run ever runs out of time,
     # the deferral below lands on different guilds each tick instead of

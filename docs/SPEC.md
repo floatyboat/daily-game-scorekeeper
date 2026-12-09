@@ -1,7 +1,7 @@
 # Daily Scoreboard Bot — Spec
 
-The bot reads a Discord channel for daily puzzle results, posts a scoreboard for
-yesterday's games, maintains a live sticky in the input channel, and serves slash
+The bot reads a server's scores channels for daily puzzle results, posts a scoreboard for
+yesterday's games, maintains a live sticky at the bottom of one of them, and serves slash
 commands and buttons. It persists each day's parsed results to DynamoDB and derives
 streaks and per-game stats from them. One deployment serves any number of servers;
 all per-server configuration lives in the table.
@@ -11,7 +11,7 @@ all per-server configuration lives in the table.
 | Lambda | Module | Trigger | Role |
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
-| `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Maintains the one sticky ("Now Playing") at the bottom of the input channel, reacts to each fresh result with how it went and where it placed (see Reactions), and posts the commentary kinds that react to a result as it lands (see Commentary) |
+| `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), and posts the commentary kinds that react to a result as it lands (see Commentary) |
 | `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/help`, `/setup`, `/suggest`, sticky Play/Scores/How-it-works buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
 Shared modules: `game_parser.py` (game specs, parsing, scoring, render), `scoreboard.py`
@@ -46,8 +46,9 @@ deploy dependency. These item types cover every access pattern:
 
 ```
 PK                          SK                 Contents
-GUILDS                      GUILD#<guild_id>   per-server config: input_channel_id,
-                                               output_channel_id, timezone,
+GUILDS                      GUILD#<guild_id>   per-server config: board_channel_id,
+                                               sticky_channel_id,
+                                               extra_input_channel_ids, timezone,
                                                hours_after_midnight, post_hour,
                                                time_window_hours, minimum_players,
                                                hundreds_of_messages,
@@ -143,8 +144,8 @@ few enough values is a menu, anything else a text box.
 
 | Field | `/setup` section | Default | Meaning |
 |---|---|---|---|
-| `input_channel_id` | Basics | unset | Channel scores are read from; the sticky lives here |
-| `output_channel_id` | Basics | unset | Channel the daily scoreboard posts to; left blank on the form, the scores channel |
+| `board_channel_id` | Basics | unset | Channel the daily scoreboard and "Today's games" post to, and the one channel a server has to pick; results posted there count — see The channels below |
+| `extra_input_channel_ids` | Basics | `[]` | Up to `MAX_EXTRA_INPUTS` (5) more channels results are read from and reacted to; the bot never posts in them |
 | `timezone` | Basics | `UTC` | IANA name |
 | `daily_enabled` | Basics | `true` | Whether the daily board posts |
 | `sticky_enabled` | Basics | `true` | Whether the sticky is maintained |
@@ -164,13 +165,14 @@ few enough values is a menu, anything else a text box.
 | `minimum_players` | Board | `1` | Games with fewer players are hidden and score nobody |
 | `rotation_off_mode` | Board | `shown` | Board display of off-rotation plays: `shown` below the scored games, or `hidden` |
 | `pin_keep_days` | Board | `30` | Days of boards kept pinned (1–`PIN_CAP`); older ones are unpinned |
-| `hundreds_of_messages` | Board | `1` | Input-channel volume (1–8), sets the fetch depth |
+| `hundreds_of_messages` | Board | `1` | The busiest scores channel's volume (1–8), sets the fetch depth in each |
 | `daily_shame` | Board | `true` | Whether the posted board lists who skipped each scored game as a 💩 DNF, on the placement scale only |
 | `rotation_count` | Rotation | `5` | Games in the daily rotation, fixed games included; the upper bound is `len(GAME_SPECS)` (currently 29), so adding a game widens it; the form offers a menu while the values fit in one (25 games or fewer) and a text box past that, as now, and reads either shape back |
 | `rotation_mode` | Rotation | `swap` | `swap` replaces under-played members, `random` re-draws daily |
 | `rotation_keep_players` | Rotation | `5` | Swap threshold to hold a seat: a scored game under it rotates out |
 | `rotation_promote_players` | Rotation | `5` | Swap threshold to win a seat: an off-rotation game reaching it rotates in |
 | `rotation_announce` | Rotation | `true` | Whether "Today's games" is posted; `false` draws the rotation silently and changes nothing else |
+| `sticky_channel_id` | Sticky | unset (the board channel) | Channel the sticky lives in, and the commentary and the board-refused note with it; results posted there count |
 | `sticky_games` | Sticky | `0` | Today's games on `/play` as play buttons on the sticky (0–`MAX_BUTTONS_PER_ROW`, one row's worth); 0 skips the ranking pass entirely and hands Play the whole list |
 | `sticky_crown` | Sticky | `true` | Whether the sticky names the 🏆 champion: whoever took the 👑 on the last board, with how many boards in a row from two on (see Read paths and display) |
 | `delete_wordle_recap` | Sticky | `false` | Whether the sticky pass deletes the Wordle app's daily recap of yesterday's results |
@@ -181,32 +183,45 @@ few enough values is a menu, anything else a text box.
 | `last_finalized_day` | — | — | Written at finalize; records how far aggregates are folded |
 | `last_posted_day` | — | — | Written after a real post; the post gate |
 | `missing_since` | — | — | Set by the hourly membership reconcile while the bot is not in the guild; both scheduled lambdas skip a marked guild — see Membership |
-| `board_refused_since` | — | — | Set when the scores channel is told the board channel refuses the bot, cleared once a post goes through there again: one note per refusal — see Scheduling |
+| `board_refused_since` | — | — | Set when the sticky's channel is told the board channel refuses the bot, cleared once a post goes through there again: one note per refusal — see Scheduling |
 | `rotation_day` | — | — | The day the stored rotation governs (set_rotation, real runs only) |
 | `rotation_games` | — | — | The rotation drawn for that day, as game keys |
 | `rotation_prev_day` | — | — | The day the displaced rotation governed — the board scores that day hours after the new draw lands |
 | `rotation_prev_games` | — | — | The rotation drawn for *that* day, as game keys |
 
-A guild with no stored item resolves to these defaults with both channels unset, which
+A guild with no stored item resolves to these defaults with no board channel, which
 posts nothing anywhere.
 
-Both channels are on the Basics form. The scores channel is the one field there a server
-has to fill in, and a server without one is handed that form by `/setup` itself, since
-nothing else it could set would post anywhere. A board channel left blank is the scores
-channel, so one channel for everything stays the default path and a second channel the
-override. A channel a form changes is checked before it is saved (`resolve_channel`)
-against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages
-and Read Message History in the scores channel, which it reads and posts the sticky and
-commentary in, and View Channel and Send Messages in the board channel. A blank board
-channel is the scores channel, so that one channel is held to both. What the bot holds is
-worked out the way Discord does, from the guild's roles, the bot's, and the channel's
-overwrites (`scoreboard.missing_permissions`), and a channel short of anything is refused
-with the permissions to grant, rather than going dark later. A channel the bot can't see
-answers nothing about the rest, so its refusal names all of them. A failed read of the
-roles lets the channel through on sight alone: the check never blocks setup on Discord's
-account, and a board channel that refuses a post still gets its note (see
-Scheduling). Until both channels are set, the panel opens with what is still missing
-(`setup_panel.go_live_hint`) and highlights the Basics button.
+**The channels.** The board channel is on the Basics form and is the one field there a
+server has to fill in: a server without one is handed that form by `/setup` itself, since
+nothing else it could set would post anywhere. The sticky follows the board channel until
+the Sticky form gives it one of its own (`store.sticky_channel`), so one channel for
+everything stays the default path and a second channel the override; the commentary and
+the board-refused note go wherever the sticky does. Results are read from every channel
+the bot is pointed at (`store.input_channels`): the board channel, the sticky's, and up to
+`MAX_EXTRA_INPUTS` more scores channels from the Basics form, where the bot reacts and
+strips link previews but never posts. Each is read to the same depth
+(`hundreds_of_messages`), and the reads are merged newest first by snowflake id and
+parsed as one (`scoreboard.fetch_channels`, `merged`), so a player's earliest result in a
+game counts wherever it was posted. A channel Discord refuses or no longer has (403, 404)
+is left out of the read rather than failing it: a scores channel an admin has since
+locked or deleted costs only its own results.
+
+A channel a form adds is checked before it is saved (`resolve_channel`) against what the
+bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages and Read Message
+History in the board channel and the sticky's, which it reads and posts in, and View
+Channel and Read Message History in the other scores channels, which it only reads. What
+the bot holds is worked out the way Discord does, from the guild's roles, the bot's, and
+the channel's overwrites (`scoreboard.missing_permissions`), and a channel short of
+anything is refused with the permissions to grant, rather than going dark later. The
+bot's standing in the guild is read once per save, for every channel the save adds
+(`scoreboard.bot_standing`), which keeps a form that picks several channels inside
+Discord's three-second answer. A channel the bot can't see answers nothing about the
+rest, so its refusal names all of them. A failed read of the standing lets each channel
+through on sight alone: the check never blocks setup on Discord's account, and a board
+channel that refuses a post still gets its note (see Scheduling). A refused extra scores
+channel leaves the rest of the list to save. Until a board channel is set, the panel opens
+with what is still missing (`setup_panel.go_live_hint`) and highlights the Basics button.
 
 ## Games and per-server settings
 
@@ -411,8 +426,8 @@ Scheduling). Until both channels are set, the panel opens with what is still mis
   them, and the day record stays the rollup source of truth.
 - **The announcement.** With the draw, the daily lambda posts "Today's games": a bare
   header over the new rotation as link-button rows — the buttons carry the emoji-title
-  labels, the content repeats none of them. It goes to the output channel (input
-  channel if that is unset, so a guild with the board off still gets it) on **two
+  labels, the content repeats none of them. It goes to the board channel, whether or
+  not the board itself is on, on **two
   triggers**: any tick that draws the rotation, and any tick that posts the board — the
   post that actually notifies the channel. A guild whose post hour is later than its day
   start therefore sees it twice a day, at the draw and again under the board; one posting
@@ -422,7 +437,7 @@ Scheduling). Until both channels are set, the panel opens with what is still mis
   still scores the drawn set, and the sticky and `/play` still narrow to it; the guild
   simply gets no second message. Each trigger fires once a
   day — the draw is monotonic in the day, `last_posted_day` lets the board through once —
-  so a board that never posts (empty input channel, or a marker healed from a manual post)
+  so a board that never posts (empty scores channels, or a marker healed from a manual post)
   costs that day only its second announcement, never the one at the draw.
   Deliberately a plain message, not Components V2 — `is_scoreboard_message` keys on
   that flag, so a V2 follow-up would hijack the sticky's Yesterday link and the
@@ -470,8 +485,9 @@ lead changes, beatable ties, a clean sweep, a first-ever result, a streak milest
 by default; unticking
 Commentary under Basics in `/setup` stops it. The nudge is the one kind that ships **off**
 (`Trigger.default`), until its own cadence is settled; every other kind is on.
-Posts go to the **input** channel, where the
-players are (the test channel on a test run).
+Posts go to the **sticky's** channel (`store.sticky_channel`: the board channel unless the
+sticky has one of its own), where the players are (the test channel on a test run). The
+extra scores channels are read, never posted in.
 
 - **A registry, not a pipeline.** `commentary.TRIGGERS` is a list of `Trigger` entries in
   priority order; each is one message kind with its own `detect(tick) -> events`,
@@ -510,7 +526,9 @@ players are (the test channel on a test run).
   would read as being about them ("You're on a 7-day streak" under a line naming the
   leader) and would land as loudly as the reply. Instead the lead line, ahead of the
   milestones in registry order, goes out on its own, and the milestone follows on the
-  next pass. `send_commentary` sends the reference with `fail_if_not_exists` off, so a
+  next pass. A reply can't cross channels, so an event that answers a result posted in
+  another scores channel carries no `reply_to` (`Tick.answerable`) and goes out as a plain
+  post naming its player. `send_commentary` sends the reference with `fail_if_not_exists` off, so a
   result deleted in the meantime costs the post its reply, not the post. It also turns
   `replied_user` off, so a reply never pings the author it answers: who hears about a post
   is still decided by its `notify` level alone, and a reply's is never `SILENT` (see How
@@ -532,9 +550,9 @@ players are (the test channel on a test run).
   after day start or after the window closes; nothing until the board covering yesterday
   has posted (`last_posted_day`, the same gate the sticky's Yesterday link uses — the
   morning board opens the conversation; a guild with the board off skips this one); and
-  a quiet rule, per kind (`Trigger.waits`), over the bot's own messages since anyone else
-  last spoke, the sticky aside (`unanswered_posts`: a board, an announcement, a commentary
-  post). By default (`ANY`) a kind waits while there are any, so the bot never stacks two
+  a quiet rule, per kind (`Trigger.waits`), over the bot's own messages in the sticky's
+  channel since anyone else last spoke there, the sticky aside (`unanswered_posts`: a
+  board, an announcement, a commentary post). By default (`ANY`) a kind waits while there are any, so the bot never stacks two
   messages in a row. The nudge (`OWN`) waits only while one of them is itself a nudge, told
   apart by its openings (`NUDGE_HEADINGS`): a lead-change line, the midday board or the
   morning board never hold a nudge back, but two nudges never stack. The midday board and
@@ -660,7 +678,8 @@ players are (the test channel on a test run).
   (`STREAK_WOW`). A day streak as long as a game streak the same result reached is left
   out, since the player scored that game on every day of it; on a one-game server it
   always would be. A shared grid holding several players' results names each player
-  instead of “You're”, which could be anyone in it. A gray line under it points at
+  instead of “You're”, which could be anyone in it, and so does a line answering a result
+  in another scores channel, which goes out as a plain post. A gray line under it points at
   `/stats`. Event ids are `streak:<uid>:<game key or day>`, one per streak per day.
   *Tie*: a scored
   `guesses`/`connections`/`cryptic`/`travle`/`score`/`golf`/`beat` game whose best non-poop score
@@ -800,7 +819,8 @@ was great enough to earn one.
   by the full pass the probe lets through) are touched, and a pass sends at most
   `REACTIONS_PER_PASS` (20), so switching it on never sweeps the backlog. It runs after
   `update_sticky`, in its own try/except, so a reaction never delays or costs the sticky.
-  A 403 ends that pass's reactions with a note: the bot needs **Add Reactions** there. The
+  A 403 ends that pass's reactions in that scores channel, with a note, and the other
+  channels carry on: the bot needs **Add Reactions** there. The
   invite asks for it; older invites didn't, which only matters where a server has taken it
   from `@everyone`.
 
@@ -909,9 +929,8 @@ retroactively.
   so it says "No results yesterday." and stops there: it is the record of a day that is
   over, and nothing done now changes it. Both render **gray** rather than
   gold, which is the same rule the rest of the board follows: gold means the day was
-  scored. `empty_hint` replaces the closing line — `interaction_lambda.empty_board_hint()`
-  spends it on the one thing the board can't know, that a live view run outside the
-  scoreboard channel is empty because it parses the channel it was run in.
+  scored. A live view reads every scores channel wherever it is opened
+  (`interaction_lambda.fetch_today_results`), so an empty one means nobody has played.
 - **`/stats`** (`gather_player_stats()` + `format_stats()`) is the personal counterpart: an
   ephemeral reply listing the invoker's overall streak, best, and lifetime plays, then one
   line per game with a live streak, ordered by that streak, with lapsed games named in a
@@ -979,7 +998,7 @@ retroactively.
     or a pair at a time across every game (the forms in `setup_panel.GAME_FORMS`).
     `check_limits()` holds every form, game page and the panel inside Discord's caps,
     and `register_commands.py` refuses to register while one is over.
-  - **First run.** A server with no scores channel gets the Basics form straight from
+  - **First run.** A server with no board channel gets the Basics form straight from
     `/setup` instead of the panel, so the step that makes the bot post can't be skipped;
     submitting it answers with the panel as a new reply.
   - **Saving.** A submitted form writes only the fields that differ from what it showed,
@@ -989,7 +1008,8 @@ retroactively.
     `/play` than `MAX_PLAY_GAMES`, a channel the bot lacks a permission in (see
     Configuration) or one in another server —
     is named at the top of the redrawn panel, and the rest of the form saves. Switching
-    the sticky off also deletes the existing one. What the form was opened from — the
+    the sticky off, or moving it (its own channel, or the board channel it follows), also
+    deletes the existing one (`retire_sticky`). What the form was opened from — the
     panel, or a game page for the per-game forms — is redrawn in place (`UPDATE_MESSAGE`)
     from the config the handler already holds plus the write, never re-read: `get_item`
     is eventually consistent.
@@ -1003,7 +1023,7 @@ retroactively.
   games sorted above off-rotation ones (see Daily rotation).
 - **`/stats`** — open to everyone, no permission gate: the invoker's own streaks, overall
   then per game, as an ephemeral reply. Deferred like the other live views, since it reads
-  the channel to decide whether today counts yet. See Read paths and display.
+  the scores channels to decide whether today counts yet. See Read paths and display.
 - **`/suggest`** — open to everyone, no permission gate: a modal (Discord's only multi-line
   input) taking a game name, an optional link, and a pasted result, posted to the
   `DEV_CHANNEL_ID` channel as a candidate `GAME_SPECS` entry. The paste goes in a code
@@ -1057,7 +1077,7 @@ retroactively.
 - The daily rule is **hourly**, and carries two independently gated stages so one rule
   covers every guild's own clock. Each tick loads all configs and, per guild, posts the
   board when the local hour has reached its `post_hour` and `last_posted_day` is stale
-  (with a scoreboard-already-in-output-channel check as belt and braces), and draws the
+  (with a scoreboard-already-in-the-board-channel check as belt and braces), and draws the
   rotation when the scoring day has rolled over past `rotation_day`, which lands it on the
   first tick at or after the guild's day start. Posting and finalizing are decoupled: test
   runs finalize, idempotently, but never post for real and never advance `last_posted_day`
@@ -1065,10 +1085,13 @@ retroactively.
 - The sticky rule fires every minute, loops guilds the same way, and runs around the
   clock: the day it tracks is whichever one `reference_date` says is open, so it rolls
   over to "No scores yet today" at each guild's **day start** rather than waiting for the
-  board. Between day start and a later post hour the newest board in the channel still
-  covers the day before the one being tracked, so the Yesterday button is dropped until
-  `last_posted_day` reaches that day.
-- Link-preview suppression rides on that pass: each message the sticky counts also gets its
+  board. It reads every scores channel and settles the sticky in its own; the probe that
+  skips a settled guild reads one message per scores channel. The Yesterday button links
+  the newest board in the board channel, wherever the sticky lives. Between day start and
+  a later post hour that board still covers the day before the one being tracked, so the
+  button is dropped until `last_posted_day` reaches that day.
+- Link-preview suppression rides on that pass: each message the sticky counts, in whichever
+  scores channel, also gets its
   embeds flagged away when its game has `game_strip_previews` on (every game, by default).
   It therefore needs Manage Messages, and does nothing in a guild with `sticky_enabled` off — that guild is skipped
   before anything is scanned. Turning it off stops future stripping; it never restores an
@@ -1086,9 +1109,10 @@ retroactively.
   guild with the sticky off.
 - With `daily_enabled` off the board stops and the sticky drops its Yesterday link; the
   rotation stage keeps running, so today's games are still drawn and announced.
-- A board channel that refuses the bot (a 403 on the posted-today check, the board or
-  Today's games) fails the board stage every hour it is due. The first refusal also posts
-  a short note in the scores channel naming what the bot lacks in the board channel
+- A board channel that refuses the bot (a 403 on the board or Today's games; one that
+  refuses a read is just left out of it) fails the board stage every hour it is due. The
+  first refusal also posts a short note in the sticky's channel naming what the bot lacks
+  in the board channel
   (`note_board_refused`), worked out as `/setup` works it out, or View Channel and Send
   Messages both when it can't see the channel at all. It goes out once per refusal, not
   once per retry: `board_refused_since` is set with a conditional write before the note is
@@ -1096,12 +1120,12 @@ retroactively.
   the send fails, so the next refusal tries again. The first post that goes through in the
   board channel afterwards, the board or Today's games, clears the mark
   (`end_board_refusal`), so a channel that breaks again gets a new note. Silent and
-  mention-free; only for a board channel apart from the scores channel, since one channel
+  mention-free; only for a board channel apart from the sticky's, since one channel
   that refuses the bot leaves nowhere to say it; never on a test run, which posts nothing
   to a server's own channels.
 - The commentary's `HOURLY` kinds ride the same hourly rule, after the board and the
-  draw, for guilds with `commentary_enabled` on: their own parse of *today's* input
-  channel, their own try/except, their own summary part — a failed board never costs the
+  draw, for guilds with `commentary_enabled` on: their own parse of *today's* scores
+  channels, their own try/except, their own summary part — a failed board never costs the
   hour its commentary, nor the reverse. Its `STICKY` kinds ride the sticky's every-minute
   pass, on the parse it already makes, again in their own try/except so a commentary
   failure never costs the channel its sticky. See Commentary.
@@ -1111,10 +1135,10 @@ retroactively.
   the test channel (`test_channel_id` in the event overrides the `TEST_CHANNEL_ID` env;
   `guild_id` filters); on the sticky it runs the test channel under a default config, with
   any config field overridable straight from the event.
-- **Test mode never writes.** It reads the real table and parses the real input channel, so
+- **Test mode never writes.** It reads the real table and parses the real scores channels, so
   the board it renders is exactly the live one, but no `DAY#` archive, aggregate, rotation or
   `last_posted_day` is touched. `write_day`'s `put_item` is unconditional, so a test parse
-  made after the input channel scrolled past the fetch window would otherwise replace a
+  made after the scores channels scrolled past the fetch window would otherwise replace a
   complete archived day with a partial one.
 - **`days_back` picks the scored day**, counting back from the guild's current day: `1` (the
   default, and the only value the schedule uses) is the closed day. `0` scores today so far —
@@ -1161,6 +1185,6 @@ once a minute for a sticky — each one landing in the logs as a `FAILED HTTPErr
 Weekly and monthly mode on the same hourly tick, firing when guild-local time reaches
 Sunday evening or the 1st: Query the window's `DAY#` items and pivot per player — plays per
 game, points totals from the frozen per-day points, current and best streaks from the
-aggregates, participation leaders, most-improved — then post to the output channel. A
+aggregates, participation leaders, most-improved — then post to the board channel. A
 per-player DM version is gated on `PROFILE.dm_opt_in` via `/stats dm on|off`, and
 `/stats [@user]` (ephemeral, on demand) is one partition Query.

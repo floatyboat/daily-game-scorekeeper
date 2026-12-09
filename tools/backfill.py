@@ -5,7 +5,7 @@ true historical values instead of starting from zero (docs/SPEC.md write path).
 Run from the repository root:
 
     dotenv run -- python3 tools/backfill.py --days 120     # limited window (default)
-    dotenv run -- python3 tools/backfill.py --all          # entire channel history
+    dotenv run -- python3 tools/backfill.py --all          # every scores channel's whole history
     dotenv run -- python3 tools/backfill.py --rebuild-only # aggregates from existing DAY items
 
 Settings come from the guild's config item in the table (the same source the
@@ -34,7 +34,7 @@ import store
 from game_parser import (make_timestamp_checker, build_games, points_per_game,
                          SCORING_PER_GAME)
 from scoreboard import (
-    DISCORD_API_BASE, make_session, parse_results, build_avatar_pool, reference_date,
+    DISCORD_API_BASE, make_session, merged, parse_results, build_avatar_pool, reference_date,
 )
 
 DISCORD_BOT_TOKEN = os.getenv('DISCORD_BOT_TOKEN')
@@ -76,6 +76,12 @@ def fetch_history(session, channel_id, cutoff=None):
         time.sleep(0.3)
     print()
     return messages
+
+
+def fetch_scores_history(session, cfg, cutoff=None):
+    """fetch_history for every scores channel of the guild (store.input_channels),
+    as one list, newest first."""
+    return merged({cid: fetch_history(session, cid, cutoff) for cid in store.input_channels(cfg)})
 
 
 def backfill_days(session, cfg, tz, messages, start_dt, through_dt):
@@ -159,9 +165,9 @@ def main():
     args = ap.parse_args()
 
     cfg = pick_config(args.guild)
-    if not cfg['input_channel_id']:
-        raise SystemExit(f"guild {cfg['guild_id']} has no input channel — run /setup there "
-                         'and pick a scores channel')
+    if not cfg[store.BOARD_CHANNEL]:
+        raise SystemExit(f"guild {cfg['guild_id']} has no board channel — run /setup there "
+                         'and pick one')
     tz = ZoneInfo(cfg['timezone'])
     session = make_session(DISCORD_BOT_TOKEN)
 
@@ -172,8 +178,8 @@ def main():
 
     if not args.rebuild_only:
         if args.all:
-            print('fetching entire channel history...')
-            messages = fetch_history(session, cfg['input_channel_id'])
+            print('fetching every scores channel\'s entire history...')
+            messages = fetch_scores_history(session, cfg)
             if not messages:
                 raise SystemExit('channel has no messages')
             oldest = min(datetime.fromisoformat(m['timestamp']) for m in messages)
@@ -183,7 +189,7 @@ def main():
             start_dt = through_dt - timedelta(days=args.days - 1)
             cutoff = start_dt.replace(tzinfo=tz)
             print(f'fetching history back to {store.day_str(start_dt)}...')
-            messages = fetch_history(session, cfg['input_channel_id'], cutoff)
+            messages = fetch_scores_history(session, cfg, cutoff)
         print(f'parsing {store.day_str(start_dt)} .. {through_day}')
         written = backfill_days(session, cfg, tz, messages, start_dt, through_dt)
         print(f'archived {written} days with plays')

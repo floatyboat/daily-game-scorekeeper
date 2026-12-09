@@ -3,7 +3,7 @@
 `/setup` answers with a panel listing the server's whole configuration, a
 section per group of settings, each with an Edit button that opens that
 section's form filled in with what is stored. Submitting the form saves it and
-redraws the panel in place. A server with no scores channel yet skips the panel
+redraws the panel in place. A server with no board channel yet skips the panel
 and is handed the Basics form directly, since nothing else it could set would
 post anywhere until that is filled in.
 
@@ -32,7 +32,8 @@ import commentary
 import store
 from game_parser import (CHAMPION_EMOJI, GAME_SPECS, NO_SHOW_SCORE, POOP_MEDAL, SCORING_OFF,
                          SCORING_PLACEMENT, game_sort_key, shown_streak)
-from scoreboard import MAX_PLAY_GAMES, MAX_SELECT_OPTIONS, TEXT_CHANNEL_TYPES, reference_date
+from scoreboard import (MAX_PLAY_GAMES, MAX_SELECT_OPTIONS, TEXT_CHANNEL_TYPES, listing,
+                        reference_date)
 
 # Every custom_id /setup puts on a control starts with this, the menus older
 # deploys drew included, so a stale one still reaches the handler.
@@ -162,9 +163,11 @@ def _off_in_basics(consequence):
 
 
 def _summarize_basics(cfg):
-    scores, board = cfg['input_channel_id'], cfg['output_channel_id']
-    where = (f'Scores and the board: <#{scores}>' if scores and scores == board
-             else f'Scores: {_channel(scores)} · board: {_channel(board)}')
+    board = cfg[store.BOARD_CHANNEL]
+    where = f'Board and scores: {_channel(board)}'
+    more = [_channel(c) for c in store.input_channels(cfg) if c != board]
+    if more:
+        where += f' · scores also from {listing(more)}'
     on = [f.label for f in _switches('basics') if cfg[f.name]]
     off = [f.label for f in _switches('basics') if not cfg[f.name]]
     lines = [where,
@@ -293,12 +296,13 @@ def _summarize_sticky(cfg):
         n = cfg['sticky_games']
         shows = [_crown_phrase(cfg)] if cfg['sticky_crown'] else []
         shows.append(f"{n} game button{'' if n == 1 else 's'}" if n else 'no game buttons')
-        state = f"On, with {' and '.join(shows)}"
+        state = f"On in {_channel(store.sticky_channel(cfg))}, with {' and '.join(shows)}"
     else:
         state = _off_in_basics('none of the below happens')
     return [state,
             f"Wordle recap {'deleted' if cfg['delete_wordle_recap'] else 'kept'} · reactions "
-            "and link stripping run here too (set per game under Games)"]
+            "and link stripping ride on its pass, in every scores channel (set per game "
+            "under Games)"]
 
 
 def _summarize_commentary(cfg):
@@ -317,7 +321,8 @@ def _summarize_commentary(cfg):
     if 'nudge' in keys:
         tuning.append(f"nudges {cfg['commentary_nudge_after_hours']}h after a player's "
                       'last result')
-    lines = [f"Posting {', '.join(t.label for t in on)}" if on
+    where = _channel(store.sticky_channel(cfg))
+    lines = [f"Posting in {where}: {', '.join(t.label for t in on)}" if on
              else '⚠️ Every kind is off, so nothing posts.']
     if tuning:
         lines.append(f"-# {_sentence(', '.join(tuning))}")
@@ -382,12 +387,11 @@ FORMS = {s.key: s for s in SECTIONS + GAME_FORMS if not s.pages}
 
 
 def go_live_hint(cfg):
-    """What a server still has to set before anything posts, or None once
-    both channels are."""
-    if not cfg['input_channel_id']:
-        return '⚠️ Nothing posts yet: pick a scores channel under **Basics**.'
-    if not cfg['output_channel_id']:
-        return '⚠️ The board has nowhere to post: pick a board channel under **Basics**.'
+    """What a server still has to set before anything posts, or None once its
+    board channel is: the sticky follows it until given one of its own, and
+    the extra scores channels are optional."""
+    if not cfg[store.BOARD_CHANNEL]:
+        return '⚠️ Nothing posts yet: pick a board channel under **Basics**.'
     return None
 
 
@@ -609,15 +613,17 @@ def _has_menu(field):
 
 
 def _channel_input(field, cfg):
-    scores = field.name == 'input_channel_id'
-    current = cfg[field.name]
-    if not scores and current == cfg['input_channel_id']:
-        current = None   # blank is how this form says "the scores channel"
+    """A channel picker. The board channel is the one a server must have; the
+    sticky's shows empty while it follows the board channel; the extra scores
+    channels take several."""
+    required = field.name == store.BOARD_CHANNEL
+    most = store.MAX_EXTRA_INPUTS if field.name == store.EXTRA_INPUTS else 1
     select = {'type': 8, 'custom_id': field.name,   # channel select
               'channel_types': list(TEXT_CHANNEL_TYPES),
-              'min_values': 1 if scores else 0, 'max_values': 1, 'required': scores}
+              'min_values': 1 if required else 0, 'max_values': most, 'required': required}
+    current = store.channel_ids(cfg[field.name])
     if current:
-        select['default_values'] = [{'id': str(current), 'type': 'channel'}]
+        select['default_values'] = [{'id': str(c), 'type': 'channel'} for c in current]
     return [_label(field.label, field.describe, select)]
 
 
@@ -753,7 +759,8 @@ def _timezone(name):
 
 def _read(field, values, cfg):
     """One field's submitted value as it would be stored, or MISSING when the
-    submission doesn't carry it. A channel left blank reads as None."""
+    submission doesn't carry it. The sticky channel left blank reads as None,
+    following the board channel; the board channel can't be left blank."""
     if field.coerce is bool:
         ticked = values.get(TOGGLES)
         return MISSING if ticked is None else field.name in ticked
@@ -762,8 +769,14 @@ def _read(field, values, cfg):
     raw = values.get(field.name)
     if raw is None:
         return MISSING
+    if field.name == store.EXTRA_INPUTS:
+        # In the order they were made, so a list saved as it was shown is
+        # unchanged whatever order the picker hands it back in.
+        return sorted({str(c) for c in raw}, key=int)
     if field.name in store.CHANNEL_FIELDS:
-        return str(raw[0]) if raw else None
+        if not raw:
+            return MISSING if field.name == store.BOARD_CHANNEL else None
+        return str(raw[0])
     if field.choices:
         return field.apply(raw)
     if field.coerce is int:
@@ -802,11 +815,14 @@ def read_form(key, values, cfg):
             continue
         if value is not MISSING:
             read[field.name] = value
-    if 'output_channel_id' in read and read['output_channel_id'] is None:
-        read['output_channel_id'] = read.get('input_channel_id') or cfg['input_channel_id']
+    # The board channel picked for the sticky is the default spelled out:
+    # stored empty, the sticky keeps following the board channel wherever it
+    # moves next.
+    if store.STICKY_CHANNEL in read and read[store.STICKY_CHANNEL] == cfg[store.BOARD_CHANNEL]:
+        read[store.STICKY_CHANNEL] = None
 
     shown = _shown(cfg)
-    updates = {k: v for k, v in read.items() if v is not None and v != shown[k]}
+    updates = {k: v for k, v in read.items() if v != shown[k]}
     merged = {**cfg, **updates}
     if (updates.keys() & {'hours_after_midnight', 'post_hour'}
             and store.post_hour(merged) < merged['hours_after_midnight']):
@@ -851,7 +867,7 @@ def status_lines(cfg, updates, problems):
         notes.append('No daily posts while the board is off, and the sticky drops its '
                      'Yesterday link.')
     if updates.get('reactions_enabled'):
-        notes.append('Reactions need **Add Reactions** in the scores channel. Most servers '
+        notes.append('Reactions need **Add Reactions** in the scores channels. Most servers '
                      "give it to everyone; where yours doesn't, grant it to the bot's role.")
     if store.REACTIONS in updates and not after['reactions_enabled']:
         notes.append('Reactions are off under Basics, so no game gets them until they are '

@@ -16,10 +16,10 @@ from game_parser import (
     PLACE_EMOJI, BELOW_PODIUM, POOP_MEDAL, NO_SHOW_SCORE, CHAMPION_EMOJI,
 )
 from scoreboard import (
-    DISCORD_API_BASE, make_session, fetch_messages, reference_date, parse_results,
-    build_avatar_pool, build_name_map, safe_guild_id, gather_streaks,
-    gather_player_stats, is_sticky_message, bot_missing_permissions, listing,
-    permission_list,
+    DISCORD_API_BASE, make_session, fetch_messages, fetch_channels, merged,
+    reference_date, parse_results, build_avatar_pool, build_name_map, safe_guild_id,
+    gather_streaks, gather_player_stats, is_sticky_message, bot_standing,
+    missing_permissions, listing, permission_list,
     PLAY_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
     TEXT_CHANNEL_TYPES, PERM_ADMINISTRATOR, PERM_MANAGE_GUILD, CHANNEL_NEEDS,
     MAX_BUTTONS_PER_ROW, MAX_PLAY_GAMES, MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL,
@@ -79,11 +79,14 @@ def guild_cfg(guild_id, strict=False):
 
 
 def fetch_today_results(channel_id, cfg):
-    """Fetch one page of channel history and parse today's game results.
+    """Fetch one page of each scores channel's history and parse today's game
+    results.
 
-    Shared by the Scores and Play buttons so both reflect the same live view of
-    the channel they were clicked in. Single page (limit=100) keeps the call
-    under Discord's 3-second interaction-response budget; the daily summary
+    Shared by the Scores and Play buttons and /stats, so all three reflect the
+    same live view of the server's day: every scores channel, wherever the view
+    was opened. A server that has never picked a channel reads the one the
+    view was opened in, channel_id. One page each (limit=100) keeps the call
+    near Discord's 3-second interaction-response budget; the daily summary
     lambda is the source of truth for the full archive, this is a live preview.
 
     Returns (results, puzzle_numbers, today, rotation, names) -- rotation is
@@ -94,7 +97,8 @@ def fetch_today_results(channel_id, cfg):
     tz = ZoneInfo(cfg['timezone'])
     today = reference_date(datetime.now(tz), tz, cfg['hours_after_midnight'])
     rotation = store.current_rotation(cfg, store.day_str(today))
-    messages = fetch_messages(_session, channel_id, limit=100)
+    messages = merged(fetch_channels(_session, store.input_channels(cfg) or [channel_id],
+                                     limit=100))
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
     avatar_pool = build_avatar_pool(_session, messages, checker, cfg['guild_id'])
@@ -111,21 +115,6 @@ def _ephemeral(content, components=None):
     if components is not None:
         data['components'] = components
     return {'type': 4, 'data': data}
-
-
-def empty_board_hint(channel_id, cfg):
-    """What an empty live board should say instead of its default nudge, or
-    None to keep it.
-
-    A live view parses the channel it was run in, so `/scoreboard` typed
-    anywhere else comes back empty however busy the day has been. That is the
-    one thing the board itself cannot know, and the only useful thing to say
-    about it, so it displaces the nudge rather than joining it.
-    """
-    home = cfg.get('input_channel_id')
-    if home and str(channel_id) != str(home):
-        return f'This reads the channel you ran it in. Scores go in <#{home}>.'
-    return None
 
 
 def build_scoreboard_response(channel_id, guild_id=None, cfg=None):
@@ -147,7 +136,6 @@ def build_scoreboard_response(channel_id, guild_id=None, cfg=None):
         counted=counted, rotation=rotation,
         rotation_off=cfg['rotation_off_mode'], names=names,
         scoring=cfg['scoring'], live=True,
-        empty_hint=empty_board_hint(channel_id, cfg),
     )
 
     # V2 messages can't have a content field, so the builder's output goes
@@ -224,18 +212,16 @@ def format_stats(bundle, ref_date):
 def build_stats_response(channel_id, user_id=None, guild_id=None, cfg=None):
     """The invoker's own streaks, as an ephemeral reply.
 
-    Reads the guild's input channel rather than wherever /stats was typed: that
-    is where results are posted, so it is the only channel that can tell
-    whether today already counts. Falls back to the invoking channel for a
-    guild that has never pointed the bot anywhere.
+    Today's live parse (fetch_today_results) reads the scores channels rather
+    than wherever /stats was typed: they are where results are posted, so
+    only they can tell whether today already counts.
     """
     if not guild_id or not user_id:
         return _ephemeral(STATS_NO_GUILD)
     cfg = cfg or guild_cfg(guild_id)
 
-    source = cfg['input_channel_id'] or channel_id
     try:
-        results, puzzle_numbers, today, _, _ = fetch_today_results(source, cfg)
+        results, puzzle_numbers, today, _, _ = fetch_today_results(channel_id, cfg)
     except Exception as e:
         # Today's parse only decides whether today counts yet; stored history is
         # the substance, so a channel hiccup costs a day, not the whole reply.
@@ -291,8 +277,8 @@ def build_help_text(cfg):
     where streaks live, and the commands. Every part reads this server's
     settings, so it never sends anyone to a board, a sticky, a post or a
     reaction the server has switched off. One message, under Discord's 2000."""
-    channel = (f"<#{cfg['input_channel_id']}>" if cfg['input_channel_id']
-               else 'the scoreboard channel')
+    channels = [f'<#{c}>' for c in store.input_channels(cfg)]
+    channel = listing(channels, 'or') if channels else 'the scoreboard channel'
     board, sticky = cfg['daily_enabled'], cfg['sticky_enabled']
     if cfg['rotation_enabled']:
         # More games always in the rotation than seats make it exactly them,
@@ -787,16 +773,18 @@ def access_problem(channel_id, missing):
             "in that channel's permissions, then pick it again.")
 
 
-def resolve_channel(channel_id, guild_id, needs):
+def resolve_channel(channel_id, guild_id, needs, standing):
     """(channel, None) when channel_id is a text channel of this guild in which
     the bot holds every permission in `needs` (CHANNEL_NEEDS), else (None,
     user-facing error). This is the real gate: a channel the bot can't read
     can't be parsed, and one it can't send in can't be posted to, so refuse it
     now with instructions instead of silently going dark later.
 
+    standing is the bot's (member, roles) in the guild (scoreboard.bot_standing),
+    read once for every channel a save checks, or None when that read failed.
     A channel the bot can't see answers nothing about the rest, so its
-    instructions name all of `needs`. A failed read of the bot's roles lets the
-    channel through on sight alone: the check never blocks setup on Discord's
+    instructions name all of `needs`. Without its standing, a channel the bot
+    can see passes on sight alone: the check never blocks setup on Discord's
     account, and the daily lambda still names what a board channel refuses.
     """
     try:
@@ -810,19 +798,16 @@ def resolve_channel(channel_id, guild_id, needs):
         return None, 'That channel belongs to a different server.'
     if ch.get('type') not in TEXT_CHANNEL_TYPES:
         return None, 'Pick a text or announcement channel.'
-    try:
-        missing = bot_missing_permissions(_session, ch, needs, DISCORD_BOT_ID)
-    except Exception as e:
-        print(f'setup: permission check skipped for {channel_id} -- {type(e).__name__}: {e}')
-        missing = 0
+    missing = missing_permissions(ch, needs, *standing) if standing else 0
     if missing:
         return None, access_problem(channel_id, missing)
     return ch, None
 
 
 def delete_stickies(channel_id):
-    """Best-effort removal of the bot's sticky when an admin turns it off --
-    otherwise the last sticky would sit there dead until someone deletes it.
+    """Best-effort removal of the bot's sticky when an admin turns it off or
+    moves it -- otherwise the last sticky would sit there dead until someone
+    deletes it.
     Uses scoreboard.is_sticky_message, the same definition sticky_lambda posts
     and collapses against, so this delete path can't match anything wider."""
     removed = 0
@@ -864,11 +849,11 @@ def games_reply(cfg, page=1, status=(), game=None):
 
 
 def handle_setup(body, guild_id):
-    """`/setup`: the panel -- or, for a server with no scores channel yet, the
+    """`/setup`: the panel -- or, for a server with no board channel yet, the
     Basics form itself. Until that one field is set nothing a server
     configures can post, so it is the step that can't be left for later."""
     cfg = guild_cfg(guild_id, strict=True)
-    if not cfg['input_channel_id']:
+    if not cfg[store.BOARD_CHANNEL]:
         return setup_panel.form(setup_panel.BASICS, cfg)
     return setup_reply(cfg)
 
@@ -912,28 +897,50 @@ def modal_values(body):
     return values
 
 
-def checked_channels(updates, guild_id):
+def checked_channels(updates, guild_id, cfg):
     """`updates` minus any channel the bot can't use, and the reason for each.
-    A channel is held to what every field it is being saved to needs there: a
-    board channel left blank is the scores channel, so that one channel needs
-    both. Only a channel the form changed is checked."""
-    problems = []
-    for cid in dict.fromkeys(updates[f] for f in store.CHANNEL_FIELDS if f in updates):
-        needs = 0
-        for field in store.CHANNEL_FIELDS:
-            if updates.get(field) == cid:
-                needs |= CHANNEL_NEEDS[field]
-        _, err = resolve_channel(cid, guild_id, needs)
+
+    Only a channel the form adds is checked: one already stored passed when it
+    was picked. A channel is held to what every field it is being added to
+    needs there (CHANNEL_NEEDS), and the bot's standing in the guild is read
+    once for all of them, which keeps a save that adds several inside
+    Discord's 3-second answer. A refused channel leaves its field as stored,
+    or for the extra scores channels, leaves the list without it.
+    """
+    adding = {}   # channel id -> what it is being picked for needs there
+    for field in store.CHANNEL_FIELDS:
+        stored = set(store.channel_ids(cfg[field]))
+        for cid in store.channel_ids(updates.get(field)):
+            if cid not in stored:
+                adding[cid] = adding.get(cid, 0) | CHANNEL_NEEDS[field]
+    if not adding:
+        return updates, []
+    try:
+        standing = bot_standing(_session, guild_id, DISCORD_BOT_ID)
+    except Exception as e:
+        print(f'setup: permission checks skipped -- {type(e).__name__}: {e}')
+        standing = None
+    problems, refused = [], set()
+    for cid, needs in adding.items():
+        _, err = resolve_channel(cid, guild_id, needs, standing)
         if err:
             problems.append(err)
-            updates = {k: v for k, v in updates.items()
-                       if not (k in store.CHANNEL_FIELDS and v == cid)}
-    return updates, problems
+            refused.add(cid)
+    kept = {}
+    for name, value in updates.items():
+        if name == store.EXTRA_INPUTS:
+            value = [cid for cid in value if cid not in refused]
+            if value == cfg[name]:
+                continue
+        elif name in store.CHANNEL_FIELDS and value in refused:
+            continue
+        kept[name] = value
+    return kept, problems
 
 
 def remove_sticky(channel_id):
-    """delete_stickies for a sticky just switched off, as a status line for
-    the panel. Never fails the save it follows."""
+    """delete_stickies for a sticky just switched off or moved, as a status
+    line for the panel. Never fails the save it follows."""
     if not channel_id:
         return []
     try:
@@ -942,6 +949,17 @@ def remove_sticky(channel_id):
         print(f'setup: sticky cleanup skipped -- {type(e).__name__}: {e}')
         return []
     return [f'-# Removed the sticky from <#{channel_id}>.'] if removed else []
+
+
+def retire_sticky(cfg, saved):
+    """Take the sticky down from wherever a save has just left it behind:
+    switched off, or moved, with the sticky channel or with the board channel
+    it follows. The sticky pass tends only the channel it lives in now, so
+    the old one would sit there dead. Status lines for the panel."""
+    was = store.sticky_channel(cfg) if cfg['sticky_enabled'] else None
+    if not was or (saved['sticky_enabled'] and store.sticky_channel(saved) == was):
+        return []
+    return remove_sticky(was)
 
 
 def handle_setup_submit(body, guild_id):
@@ -959,7 +977,7 @@ def handle_setup_submit(body, guild_id):
         updates, problems = setup_panel.read_game_form(spec, modal_values(body), cfg), []
     else:
         updates, problems = setup_panel.read_form(key, modal_values(body), cfg)
-        updates, refused = checked_channels(updates, guild_id)
+        updates, refused = checked_channels(updates, guild_id, cfg)
         problems += refused
     if updates:
         store.update_config(guild_id, updates)
@@ -968,13 +986,11 @@ def handle_setup_submit(body, guild_id):
     print(json.dumps({'event': 'setup_saved', 'guild': guild_id,
                       'section': key or f'game:{spec.key}',
                       'changed': updates, 'problems': problems}))
-    status = setup_panel.status_lines(cfg, updates, problems)
-    if cfg['sticky_enabled'] and updates.get('sticky_enabled') is False:
-        status += remove_sticky(cfg['input_channel_id'])
     # The write applied to the config already held rather than re-read:
     # get_item is eventually consistent, so a read this soon after the write
     # could miss it and show the admin the settings they just changed.
     saved = {**cfg, **updates}
+    status = setup_panel.status_lines(cfg, updates, problems) + retire_sticky(cfg, saved)
     if spec is not None:
         return games_reply(saved, status=status, game=spec.key)
     if key in setup_panel.GAME_FORM_KEYS:

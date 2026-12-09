@@ -692,13 +692,14 @@ def report_guilds(cv):
         return
     if not items:
         cv.skip('no guilds configured -- run /setup in the server and pick a '
-                'scores channel (nothing posts until then)')
+                'board channel (nothing posts until then)')
         return
     for item in items:
         gid = item.get('guild_id') or item['SK'].split('#', 1)[-1]
-        cv.ok(f"guild {gid}: input={item.get('input_channel_id') or 'unset'} "
-              f"output={item.get('output_channel_id') or 'unset'} "
-              f"daily={item.get('daily_enabled')} sticky={item.get('sticky_enabled')}")
+        cv.ok(f"guild {gid}: board={item.get('board_channel_id') or 'unset'} "
+              f"sticky={item.get('sticky_channel_id') or 'board'} "
+              f"more_scores={','.join(item.get('extra_input_channel_ids') or ()) or 'none'} "
+              f"daily={item.get('daily_enabled')} sticky_on={item.get('sticky_enabled')}")
 
 
 def main():

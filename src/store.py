@@ -80,6 +80,19 @@ PIN_PAGE = 50
 # to the render side.
 MAX_BUTTONS_PER_ROW = 5
 
+# The channels a server points the bot at, by the attribute each is stored
+# under: where the daily board posts, where the sticky lives when that is not
+# the board channel, and the extra channels results are read from. Results
+# count in every one of them (input_channels).
+BOARD_CHANNEL, STICKY_CHANNEL, EXTRA_INPUTS = (
+    'board_channel_id', 'sticky_channel_id', 'extra_input_channel_ids')
+CHANNEL_FIELDS = (BOARD_CHANNEL, STICKY_CHANNEL, EXTRA_INPUTS)
+
+# The sticky's every-minute pass reads each scores channel, so every extra one
+# is another Discord read a minute, for as long as the server has it. Small
+# enough to keep a pass to a handful of reads.
+MAX_EXTRA_INPUTS = 5
+
 
 @dataclass(frozen=True)
 class ConfigField:
@@ -203,21 +216,24 @@ def _choice(choices, default):
     return coerce
 
 
-def _keys(value):
-    """rotation_games: stored list -> fresh list of str keys (never aliased)."""
-    return [str(k) for k in (value or ())]
+def _strings(value):
+    """A stored list -> a fresh list of str (never aliased): rotation_games'
+    game keys, extra_input_channel_ids' channel ids."""
+    return [str(v) for v in (value or ())]
 
 
 CONFIG_FIELDS = [
-    # Basics: where the bot reads and posts, its clock, which features run,
-    # and the points scale. A server with no scores channel is handed this
+    # Basics: where the bot posts and reads, its clock, which features run,
+    # and the points scale. A server with no board channel is handed this
     # form by /setup itself, since nothing else it could set would post.
-    ConfigField('input_channel_id', section='basics', label='Scores channel',
-                describe='Where players paste results. The sticky lives here too.'),
-    # Left blank on the form, the board posts in the scores channel: one
-    # channel for everything is the default path, a second one the override.
-    ConfigField('output_channel_id', section='basics', label='Board channel',
-                describe='Where the daily board posts. Leave empty to post it in the scores channel.'),
+    ConfigField(BOARD_CHANNEL, section='basics', label='Board channel',
+                describe='Where the daily board posts. Results posted here count too.'),
+    # Read like the board channel and the sticky's, and reacted in, but never
+    # posted in: a server's posts stay in the channels it picked for them.
+    ConfigField(EXTRA_INPUTS, default=(), coerce=_strings, section='basics',
+                label='More scores channels',
+                describe='Other channels results count from. The bot reacts in them but never '
+                         f'posts there. Up to {MAX_EXTRA_INPUTS}'),
     ConfigField('timezone', default='UTC', section='basics', label='Timezone',
                 describe='IANA name, e.g. America/New_York'),
     # The feature switches. Each feature's tuning has a section of its own, so
@@ -227,7 +243,7 @@ CONFIG_FIELDS = [
                 describe="Post and pin each day's results once it closes"),
     ConfigField('sticky_enabled', default=True, coerce=bool, section='basics',
                 label='Now Playing sticky',
-                describe='Play and Scores buttons kept at the bottom of the scores channel'),
+                describe="Play and Scores buttons kept at the bottom of its channel (under Sticky)"),
     ConfigField('rotation_enabled', default=True, coerce=bool, section='basics',
                 label='Daily rotation',
                 describe='Score a few of the games each day rather than all of them'),
@@ -239,8 +255,8 @@ CONFIG_FIELDS = [
     # The sticky pass reacts to each fresh result with how it went and where it
     # placed (sticky_lambda.react_to_results). On by default, since the invite
     # asks for Add Reactions; where the bot lacks it (an older invite, in a
-    # server that restricts reactions), each pass stops at its first 403 and the
-    # sticky is unaffected. The master switch over the per-game Reactions
+    # server that restricts reactions), each pass stops reacting in a channel at
+    # its first 403 there and the sticky is unaffected. The master switch over the per-game Reactions
     # setting: off here, no game is reacted to, and each game's choice keeps.
     ConfigField('reactions_enabled', default=True, coerce=bool, section='basics',
                 label='Reactions',
@@ -264,7 +280,7 @@ CONFIG_FIELDS = [
     # to or strip, and its other choices wait until it is counted again.
     ConfigField(COUNTED, default={}, coerce=_overrides, section='games_play',
                 label='Counted', per_game=lambda spec: True,
-                describe='Read from the scores channel, onto the board and into streaks. '
+                describe='Read from the scores channels, onto the board and into streaks. '
                          'Off ignores it'),
     ConfigField(PLAY, default={}, coerce=_overrides, section='games_play',
                 label='On /play', per_game=_on_by_default,
@@ -319,9 +335,9 @@ CONFIG_FIELDS = [
                 maximum=PIN_CAP,
                 describe=f'1-{PIN_CAP}. Pins are shared with everything else pinned in the channel.'),
     ConfigField('hundreds_of_messages', default=1, coerce=int, section='board',
-                label='Messages a day in the scores channel', unit='hundred',
+                label='Messages a day in the busiest scores channel', unit='hundred',
                 minimum=1, maximum=8,
-                describe='Roughly. Sets how far back the board reads.'),
+                describe='Roughly. Sets how far back the board reads each scores channel.'),
     # On the placement scale first place is worth the day's whole turnout, so
     # a player who skipped a scored game has already been ranked under
     # everyone in it; on by default, the board says so. A server that reads
@@ -361,6 +377,12 @@ CONFIG_FIELDS = [
                 label="Announce today's games",
                 describe="Post the day's games when they are drawn"),
 
+    # Unset follows the board channel: one channel for everything is the
+    # default path, a channel of its own the override. The commentary posts
+    # here too, since the sticky settles beneath each post in the same pass.
+    ConfigField(STICKY_CHANNEL, section='sticky', label='Sticky channel',
+                describe='Where the sticky and commentary post, and results count. '
+                         'Leave empty for the board channel.'),
     # Capped at the width of one action row: a sixth button wraps to a second
     # row, which is the screenful the sticky is trying not to be.
     ConfigField('sticky_games', default=0, coerce=int, section='sticky',
@@ -411,7 +433,7 @@ CONFIG_FIELDS = [
     # markers above -- it records an observation about the bot, not a game day.
     ConfigField('missing_since'),
 
-    # Set when the scores channel is told that the board channel refuses the
+    # Set when the sticky's channel is told that the board channel refuses the
     # bot (lambda_function.note_board_refused), cleared once a post goes
     # through there again: one note per refusal, however many hourly retries
     # it outlasts, and the next refusal is news. An ISO timestamp, like
@@ -425,21 +447,40 @@ CONFIG_FIELDS = [
     # pair shifts into rotation_prev_* so the board can still look up the
     # rotation that governed the day it is scoring. See current_rotation.
     ConfigField('rotation_day'),
-    ConfigField('rotation_games', default=(), coerce=_keys),
+    ConfigField('rotation_games', default=(), coerce=_strings),
     ConfigField('rotation_prev_day'),
-    ConfigField('rotation_prev_games', default=(), coerce=_keys),
+    ConfigField('rotation_prev_games', default=(), coerce=_strings),
 ]
 
 CONFIG_DEFAULTS = {f.name: f.default for f in CONFIG_FIELDS}
 GAME_FIELDS = {f.name: f for f in CONFIG_FIELDS if f.per_game}
 
-# The channel settings: where scores are read, then where the board posts.
-CHANNEL_FIELDS = ('input_channel_id', 'output_channel_id')
-
 
 def section_fields(section):
     """The fields one /setup section's form edits, in declaration order."""
     return [f for f in CONFIG_FIELDS if f.section == section]
+
+
+def channel_ids(value):
+    """A channel field's value as a list: one channel, several, or none."""
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def sticky_channel(cfg):
+    """Where the sticky lives, and the commentary and the bot's notes with it:
+    the server's own pick, else the board channel."""
+    return cfg[STICKY_CHANNEL] or cfg[BOARD_CHANNEL]
+
+
+def input_channels(cfg):
+    """Every channel results are read from, each once: the board channel, the
+    sticky's, then the extra ones. Empty until a board channel is picked, as
+    a server is not live before then."""
+    if not cfg[BOARD_CHANNEL]:
+        return []
+    return list(dict.fromkeys([cfg[BOARD_CHANNEL], sticky_channel(cfg), *cfg[EXTRA_INPUTS]]))
 
 
 def post_hour(cfg):
@@ -842,7 +883,7 @@ def effective_config(item):
 def default_config(guild_id=None):
     """Effective config for a guild with no stored item (e.g. an interaction
     from a server that never ran /setup) -- all defaults, nothing enabled to
-    post anywhere because both channels are None."""
+    post anywhere because no board channel is set."""
     return effective_config({'guild_id': guild_id} if guild_id else {})
 
 
@@ -1175,8 +1216,8 @@ def clear_missing(guild_id):
 
 
 def mark_board_refused(guild_id):
-    """Record that the scores channel has been told the board channel refuses
-    the bot. True only for the run that set the mark, which is the run that
+    """Record that the sticky's channel has been told the board channel
+    refuses the bot. True only for the run that set the mark, which is the run that
     posts the note: a double-fired tick can't post it twice. Never creates an
     item, like mark_missing."""
     try:
