@@ -2566,7 +2566,7 @@ _REDUCTIONS = (
 )
 
 
-def format_scoreboard_components(results, reference_date, puzzle_numbers, title="Daily Game Scoreboard", minimum_players=1, streaks=None, counted=None, rotation=None, rotation_off='shown', names=None, scoring=SCORING_PLACEMENT, standings_only=False, live=False, empty_hint=None, no_shows=True):
+def format_scoreboard_components(results, reference_date, puzzle_numbers, title="Daily Game Scoreboard", minimum_players=1, streaks=None, counted=None, rotation=None, rotation_off='shown', names=None, scoring=SCORING_PLACEMENT, standings_only=False, live=False, no_shows=True):
     """Format the scoreboard as Discord Components V2, within Discord's caps.
 
     Renders the full board, measures it, and if it breaks either cap re-renders
@@ -2621,8 +2621,7 @@ def format_scoreboard_components(results, reference_date, puzzle_numbers, title=
     entitled to claim. The empty board (empty_board_lines) says "nobody has
     played yet" on one and "nobody played" on the other; and only a closed
     board draws the placement scale's no-shows, since a player missing from a
-    game at noon may simply not have got to it. empty_hint replaces the empty
-    board's closing line with the caller's own.
+    game at noon may simply not have got to it.
 
     Returns a list[dict] suitable for the 'components' field in a Discord message.
     """
@@ -2631,7 +2630,7 @@ def format_scoreboard_components(results, reference_date, puzzle_numbers, title=
         components = _render_scoreboard(
             results, reference_date, puzzle_numbers, title, minimum_players,
             streaks, counted, rotation, rotation_off, names, style,
-            scoring, standings_only, live, empty_hint, no_shows)
+            scoring, standings_only, live, no_shows)
         over = over_budget(components)
         if not over:
             return components
@@ -2677,7 +2676,7 @@ EMPTY_LIVE_NUDGE = 'Post a result in this channel and it lands on the board righ
 EMPTY_GAMES_SHOWN = 5
 
 
-def empty_board_lines(reference_date, games, rotation, streaks, live, hint=None):
+def empty_board_lines(reference_date, games, rotation, streaks, live):
     """The body of a board with no results on it: a headline and, on a live
     board, the day's games and one line of what to do next.
 
@@ -2693,9 +2692,6 @@ def empty_board_lines(reference_date, games, rotation, streaks, live, hint=None)
     what it has to play and how to get on the board, and a closed one only
     that it had no results: there is nothing left to do about a day that is
     over, and its games and puzzle numbers are that day's, not this one's.
-
-    hint replaces the closing line with the caller's own (interaction_lambda
-    points at the scoreboard channel when the view was run somewhere else).
     """
     emoji = EMPTY_LIVE_EMOJI if live else EMPTY_CLOSED_EMOJI
     # Stable for the day, like every other pick the app makes from a pool: two
@@ -2725,9 +2721,7 @@ def empty_board_lines(reference_date, games, rotation, streaks, live, hint=None)
                          f"{f' and {rest} more' if rest else ''}")
 
     streak = shown_streak((streaks or {}).get('server', 0))
-    if hint:
-        closing = hint
-    elif not live:
+    if not live:
         closing = None
     elif streak:
         # The heading is already showing the number; what it doesn't say is
@@ -2741,8 +2735,7 @@ def empty_board_lines(reference_date, games, rotation, streaks, live, hint=None)
 def _render_scoreboard(results, reference_date, puzzle_numbers, title,
                        minimum_players, streaks, counted, rotation,
                        rotation_off, names, style, scoring=SCORING_PLACEMENT,
-                       standings_only=False, live=False, empty_hint=None,
-                       no_shows=True):
+                       standings_only=False, live=False, no_shows=True):
     """One pass of the board at a given style. See format_scoreboard_components."""
     games = build_games(puzzle_numbers, counted)
     rot = set(rotation) if rotation is not None else None
@@ -2763,7 +2756,7 @@ def _render_scoreboard(results, reference_date, puzzle_numbers, title,
         # alive streak snaps. There is no scores section to sit at the foot of,
         # so they go at the foot of the only container there is.
         empty, closing = empty_board_lines(reference_date, games, rotation,
-                                           streaks, live, empty_hint)
+                                           streaks, live)
         return [{"type": 17, "accent_color": OTHER_GAMES_COLOR,
                  "components": header_children
                  + [{"type": 10, "content": "\n".join(empty)}]

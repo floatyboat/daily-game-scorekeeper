@@ -52,11 +52,11 @@ import store                                                         # noqa: E40
 
 _session = make_session(os.getenv('DISCORD_BOT_TOKEN'))
 
-# Which configured channel each --channel choice posts in, checked against
-# store.CHANNEL_FIELDS so a renamed field breaks here loudly rather than
-# silently broadcasting nowhere.
-CHANNELS = {'output': 'output_channel_id', 'input': 'input_channel_id'}
-assert set(CHANNELS.values()) <= set(store.CHANNEL_FIELDS)
+# Which configured channel each --channel choice posts in, read through store's
+# own names and helpers so a renamed field breaks here loudly rather than
+# silently broadcasting nowhere. Never the extra scores channels: the bot only
+# ever reads those.
+CHANNELS = {'board': lambda cfg: cfg[store.BOARD_CHANNEL], 'sticky': store.sticky_channel}
 
 
 class Send(NamedTuple):
@@ -112,15 +112,16 @@ def answered_suggestions(spec, only_guilds, again):
     return by_guild, skipped
 
 
-def game_sends(spec, configs, channel_field, only_guilds, again):
-    """One thank-you per server the game was suggested from."""
+def game_sends(spec, configs, channel, only_guilds, again):
+    """One thank-you per server the game was suggested from, in its `channel`
+    (a CHANNELS key)."""
     by_guild, skipped = answered_suggestions(spec, only_guilds, again)
     sends = []
     for gid, items in sorted(by_guild.items()):
         cfg = configs.get(gid)
-        channel_id = (cfg or {}).get(channel_field)
+        channel_id = CHANNELS[channel](cfg) if cfg else None
         if not channel_id:
-            skipped.append((gid, f'no {channel_field}' if cfg
+            skipped.append((gid, f'no {channel} channel' if cfg
                            else 'server is no longer set up'))
             continue
         # Oldest first, each person once however many times they asked.
@@ -133,15 +134,16 @@ def game_sends(spec, configs, channel_field, only_guilds, again):
     return sends, skipped
 
 
-def text_sends(content, configs, channel_field, only_guilds):
-    """The same free text to every configured server, or the --guild ones."""
+def text_sends(content, configs, channel, only_guilds):
+    """The same free text to every configured server, or the --guild ones, in
+    each one's `channel` (a CHANNELS key)."""
     sends, skipped = [], []
     for gid, cfg in sorted(configs.items()):
         if only_guilds and gid not in only_guilds:
             continue
-        channel_id = cfg.get(channel_field)
+        channel_id = CHANNELS[channel](cfg)
         if not channel_id:
-            skipped.append((gid, f'no {channel_field}'))
+            skipped.append((gid, f'no {channel} channel'))
             continue
         sends.append(Send(gid, str(channel_id), content))
     return sends, skipped
@@ -202,8 +204,9 @@ def main():
     what.add_argument('--file', type=Path, help='free text, read from a file')
     ap.add_argument('--guild', action='append', default=[], metavar='ID',
                     help='only this guild; repeatable')
-    ap.add_argument('--channel', choices=sorted(CHANNELS), default='output',
-                    help='which configured channel to post in (default output)')
+    ap.add_argument('--channel', choices=sorted(CHANNELS), default='board',
+                    help="which configured channel to post in (default board; sticky is "
+                         "the sticky's, the board channel unless it has its own)")
     ap.add_argument('--again', action='store_true',
                     help='with --game, also resend to suggesters already thanked')
     ap.add_argument('--silent', action='store_true',
@@ -212,7 +215,6 @@ def main():
                     help='actually post; without it this only previews')
     args = ap.parse_args()
 
-    channel_field = CHANNELS[args.channel]
     only = set(args.guild)
     configs = {str(c['guild_id']): c for c in store.all_configs()}
 
@@ -221,7 +223,7 @@ def main():
         if not spec:
             ap.error(f'no such game {args.game!r}; have '
                      f'{", ".join(s.key for s in GAME_SPECS)}')
-        sends, skipped = game_sends(spec, configs, channel_field, only, args.again)
+        sends, skipped = game_sends(spec, configs, args.channel, only, args.again)
         if not sends and not skipped:
             print(f'Nobody has /suggest-ed {spec.title}, so there is no one to '
                   f'thank. Announce it with -m instead.')
@@ -231,7 +233,7 @@ def main():
                    else args.message).strip()
         if not content:
             ap.error('empty message')
-        sends, skipped = text_sends(content, configs, channel_field, only)
+        sends, skipped = text_sends(content, configs, args.channel, only)
 
     for send in sends:
         print(f'--- {guild_name(send.guild_id)} ({send.guild_id}) '

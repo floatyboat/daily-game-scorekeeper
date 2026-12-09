@@ -11,7 +11,7 @@ from game_parser import (format_scoreboard_components, make_timestamp_checker,
                          next_rotation, game_sort_key, game_link_button,
                          scoring_players)
 from scoreboard import (
-    DISCORD_API_BASE, make_session, fetch_messages, fetch_bot_guild_ids,
+    DISCORD_API_BASE, make_session, fetch_channels, merged, fetch_bot_guild_ids,
     reference_date, parse_results, build_avatar_pool, build_name_map,
     is_scoreboard_message, gather_streaks, guild_aggs, forget_aggs, player_aggs_loader,
     send_commentary, bot_missing_permissions, permission_list, permission_names,
@@ -144,7 +144,7 @@ def persist_results(cfg, results, puzzle_numbers, ref_date, games, rotation=None
 
     write=False does everything except touch the table. A throwaway parse must
     never land on real history: write_day's put_item is unconditional, and a
-    parse made after the input channel has scrolled past the fetch window sees
+    parse made after the scores channels have scrolled past the fetch window sees
     fewer messages than the run that first wrote the day -- overwriting a
     complete archive with a partial one. (The aggregates were always safe;
     _put_guarded's finalized_through condition rejects a replay.) The scoring
@@ -216,18 +216,16 @@ def announce_rotation(channel_id, rotation, games, streaks):
     response.raise_for_status()
 
 
-def scoreboard_posted_today(cfg, tz, now_local, input_messages):
-    """True when today's board is already in the output channel.
+def scoreboard_posted_today(board_messages, tz, now_local):
+    """True when today's board is already in the board channel.
 
     Belt and braces under the hourly schedule: last_posted_day is the primary
     gate, this catches a marker lost to a partial failure (or a manual post)
-    by looking for a components-v2 scoreboard posted today, guild-local.
+    by looking for a components-v2 scoreboard posted today, guild-local, among
+    the board channel's newest messages -- already read, since results posted
+    there count too.
     """
-    if cfg['output_channel_id'] == cfg['input_channel_id']:
-        candidates = input_messages
-    else:
-        candidates = fetch_messages(_session, cfg['output_channel_id'], limit=10)
-    for msg in candidates[:10]:
+    for msg in board_messages[:10]:
         if not is_scoreboard_message(msg):
             continue
         if datetime.fromisoformat(msg['timestamp']).astimezone(tz).date() == now_local.date():
@@ -247,8 +245,6 @@ def post_blocked(cfg, is_test, now_local, day):
     """
     if not cfg['daily_enabled']:
         return 'daily scoreboard disabled'
-    if not (cfg['output_channel_id'] or is_test):
-        return 'output channel not configured (run /setup)'
     if is_test:
         return None
     post_hour = store.post_hour(cfg)
@@ -363,7 +359,7 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
     switches that post off and leaves the draw alone. Test runs skip the
     board's timing gates, post to the test channel, never pin, and write
     nothing at all: not last_posted_day, not the rotation, not the day archive.
-    They read the real table and parse the real input channel, so what they
+    They read the real table and parse the real scores channels, so what they
     render is exactly what a live run would -- they just leave no trace.
 
     days_back selects the day the board scores, counting back from the guild's
@@ -377,8 +373,9 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
     def note(msg):
         print(f'[guild {gid} t+{time.time() - t0:.2f}s] {msg}')
 
-    if not cfg['input_channel_id']:
-        return 'input channel not configured (run /setup)'
+    board = cfg[store.BOARD_CHANNEL]
+    if not board:
+        return 'board channel not configured (run /setup)'
 
     tz = ZoneInfo(cfg['timezone'])
     now_local = datetime.now(tz)
@@ -412,17 +409,19 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
     if not board_due and not rotation_due:
         return blocked
 
-    # One fetch and one parse of the closed day, shared by both stages.
-    messages, results, streaks = None, None, None
+    # One fetch and one parse of the closed day, shared by both stages: every
+    # scores channel, read as one.
+    by_channel, messages, results, streaks = {}, None, None, None
     if board_due or needs_counts:
-        messages = fetch_messages(_session, cfg['input_channel_id'],
-                                  limit=cfg['hundreds_of_messages'] * 100)
-        note(f'fetched {len(messages)} messages')
+        by_channel = fetch_channels(_session, store.input_channels(cfg),
+                                    limit=cfg['hundreds_of_messages'] * 100)
+        messages = merged(by_channel)
+        note(f'fetched {len(messages)} messages from {len(by_channel)} channel(s)')
 
     if board_due:
         if not messages:
-            board_due, blocked = False, 'no messages in input channel'
-        elif not is_test and scoreboard_posted_today(cfg, tz, now_local, messages):
+            board_due, blocked = False, 'no messages in the scores channels'
+        elif not is_test and scoreboard_posted_today(by_channel.get(board, ()), tz, now_local):
             # Heal a marker lost to a partial failure (or a manual post) so
             # later ticks skip cheaply. The rotation draw is not part of the
             # post any more, so it needs no healing of its own -- it lands
@@ -480,10 +479,10 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
                                                   scoring=cfg['scoring'],
                                                   live=(days_back == 0),
                                                   no_shows=cfg['daily_shame'])
-        board_channel = test_channel_id if is_test else cfg['output_channel_id']
-        response = send_message(board_channel, components=components)
+        post_to = test_channel_id if is_test else board
+        response = send_message(post_to, components=components)
         note('posted scoreboard')
-        parts.append(f'TEST: posted {day} scoreboard to {board_channel}' if is_test
+        parts.append(f'TEST: posted {day} scoreboard to {post_to}' if is_test
                      else f'posted {day}')
     else:
         parts.append(blocked)
@@ -492,7 +491,7 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
     # the board -- the post that actually notifies the channel. A default config
     # puts both on one tick and so gets one post; a later post hour gets the
     # list at day start and again under the board. A board that never posts
-    # (empty input channel, a marker healed from a manual post) costs only the
+    # (empty scores channels, a marker healed from a manual post) costs only the
     # second, never the day-start one.
     #
     # rotation_announce silences both triggers without touching the draw above:
@@ -506,10 +505,9 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
     if todays_rotation:
         # Today's games, built for today: only the emoji, title and (static)
         # URL reach the buttons, but the day the header is about is this one.
-        # Falls back to the input channel so a guild with the board off still
-        # gets the announcement.
-        channel = (test_channel_id if is_test
-                   else cfg['output_channel_id'] or cfg['input_channel_id'])
+        # The board channel's either way, so a guild with the board off still
+        # gets the announcement where the board would be.
+        channel = test_channel_id if is_test else board
         todays_games = build_games(compute_puzzle_numbers(today), store.counted_games(cfg))
         if streaks is None:
             # No board this tick, so no bundle to reuse: build the one the board
@@ -547,11 +545,10 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
     # Pinning last keeps Discord's "pinned a message" notice below the
     # announcement, so the board and today's games stay adjacent.
     if response and not is_test:
-        note(rotate_pin(cfg['output_channel_id'], response['id'],
-                        cfg['pin_keep_days']))
+        note(rotate_pin(board, response['id'], cfg['pin_keep_days']))
         store.set_last_posted(gid, day)
     # A post that went through in the board channel -- the board, or Today's
-    # games beside it -- ends a refusal the scores channel was told about.
+    # games beside it -- ends a refusal the sticky's channel was told about.
     took_post = response is not None or bool(todays_rotation)
     if took_post and cfg['board_refused_since'] and not is_test:
         note(end_board_refusal(cfg))
@@ -560,10 +557,11 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
 
 # --- A board channel that refuses the bot -----------------------------------------
 # A refused post fails the board stage every hour it is due, and only the logs
-# would know. The scores channel, where the sticky lives, is the one place left
-# to say so -- as long as it is not the board channel itself. It is said once
-# per refusal: board_refused_since marks it said, and the first post to go
-# through in the board channel again clears it (process_guild).
+# would know. The sticky's channel is the one place left to say so -- as long
+# as it is not the board channel itself, and the extra scores channels are
+# never posted in. It is said once per refusal: board_refused_since marks it
+# said, and the first post to go through in the board channel again clears it
+# (process_guild).
 
 REFUSED_NOTE = ("⚠️ I can't post in the board channel, <#{board}>. An admin can give my "
                 "role {permissions} in that channel's permissions, or pick another board "
@@ -572,20 +570,19 @@ REFUSED_NOTE = ("⚠️ I can't post in the board channel, <#{board}>. An admin 
 
 def board_refused(cfg, error):
     """True when `error` is Discord refusing the bot in the guild's board
-    channel -- the posted-today check, the board or Today's games, whichever
-    met it first -- and that channel is not the scores channel, where the note
-    about it goes."""
+    channel -- the board or Today's games, whichever met it first -- and that
+    channel is not the sticky's, where the note about it goes."""
     response = getattr(error, 'response', None)
-    board = cfg['output_channel_id']
+    board = cfg[store.BOARD_CHANNEL]
     return (response is not None and response.status_code == 403
-            and bool(board) and board != cfg['input_channel_id']
+            and bool(board) and board != store.sticky_channel(cfg)
             and f'/channels/{board}/' in response.url)
 
 
 def board_missing_permissions(channel_id):
     """What the board needs in channel_id that the bot doesn't hold. A channel
     the bot can't see answers nothing about the rest, so that is all of it."""
-    needs = CHANNEL_NEEDS['output_channel_id']
+    needs = CHANNEL_NEEDS[store.BOARD_CHANNEL]
     r = _session.get(f'{DISCORD_API_BASE}/channels/{channel_id}')
     if r.status_code == 403:
         return needs
@@ -594,7 +591,7 @@ def board_missing_permissions(channel_id):
 
 
 def note_board_refused(cfg):
-    """Tell the scores channel what the board channel is refusing the bot, once
+    """Tell the sticky's channel what the board channel is refusing the bot, once
     for as long as the refusal lasts: a guild already marked is quiet without
     a call. Returns a note for the summary and never raises, since it runs in
     the board stage's failure path.
@@ -606,7 +603,7 @@ def note_board_refused(cfg):
     """
     if cfg['board_refused_since']:
         return f"refusal noted already, at {cfg['board_refused_since']}"
-    gid, board = cfg['guild_id'], cfg['output_channel_id']
+    gid, board = cfg['guild_id'], cfg[store.BOARD_CHANNEL]
     try:
         missing = board_missing_permissions(board)
         if not missing:
@@ -614,7 +611,7 @@ def note_board_refused(cfg):
         if not store.mark_board_refused(gid):
             return 'refusal noted already'
         try:
-            _session.post(f"{DISCORD_API_BASE}/channels/{cfg['input_channel_id']}/messages", json={
+            _session.post(f'{DISCORD_API_BASE}/channels/{store.sticky_channel(cfg)}/messages', json={
                 'content': REFUSED_NOTE.format(board=board, permissions=permission_list(missing)),
                 'flags': FLAG_SUPPRESS_NOTIFICATIONS,
                 'allowed_mentions': {'parse': []},
@@ -623,7 +620,7 @@ def note_board_refused(cfg):
             store.clear_board_refused(gid)
             raise
         named = ', '.join(permission_names(missing))
-        return f'noted the refusal in the scores channel: needs {named}'
+        return f"noted the refusal in the sticky's channel: needs {named}"
     except Exception as e:
         return f'refusal note FAILED {type(e).__name__}: {e}'
 
@@ -647,15 +644,15 @@ def end_board_refusal(cfg):
 
 def build_tick(cfg, now_local):
     """Everything commentary.evaluate needs about this guild's day: one fetch
-    of the input channel, its parse, the streak bundle, the aggregate
+    of the scores channels, its parse, the streak bundle, the aggregate
     partition, the day's state. Per-player aggregates are fetched lazily and
     memoized: of this cadence's kinds only the last call reads them, and only
     on the ticks it is due."""
     gid = cfg['guild_id']
     tz = now_local.tzinfo
     today = reference_date(now_local, tz, cfg['hours_after_midnight'])
-    messages = fetch_messages(_session, cfg['input_channel_id'],
-                              limit=cfg['hundreds_of_messages'] * 100)
+    messages = merged(fetch_channels(_session, store.input_channels(cfg),
+                                     limit=cfg['hundreds_of_messages'] * 100))
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
     avatar_pool = build_avatar_pool(_session, messages, checker, gid)
@@ -682,16 +679,16 @@ def build_tick(cfg, now_local):
 def commentary_tick(cfg, is_test, test_channel_id, samples=False):
     """Post this hour's commentary for one guild, if any is due.
 
-    Posts go to the input channel -- where the players are -- or to the test
+    Posts go to the sticky's channel -- where the players are -- or to the test
     channel on a test run, which reads the real channel and the real state
     but writes nothing back. samples renders one post per registered message
     kind from fabricated events instead of evaluating the hour: the preview.
     """
-    if not cfg['input_channel_id']:
-        return 'commentary: input channel not configured (run /setup)'
+    if not cfg[store.BOARD_CHANNEL]:
+        return 'commentary: board channel not configured (run /setup)'
     now_local = datetime.now(ZoneInfo(cfg['timezone']))
     tick = build_tick(cfg, now_local)
-    channel = test_channel_id if is_test else cfg['input_channel_id']
+    channel = test_channel_id if is_test else store.sticky_channel(cfg)
     if samples:
         posts = commentary.samples(tick)
         for post in posts:
@@ -786,7 +783,7 @@ def lambda_handler(event, context):
                 parts.append(f'FAILED {type(e).__name__}: {e}')
                 if not is_test and board_refused(cfg, e):
                     parts.append(note_board_refused(cfg))
-        if commentary_mode or (cfg['commentary_enabled'] and cfg['input_channel_id']):
+        if commentary_mode or (cfg['commentary_enabled'] and cfg[store.BOARD_CHANNEL]):
             try:
                 parts.append(commentary_tick(cfg, is_test, test_channel_id,
                                              samples=commentary_mode == 'samples'))

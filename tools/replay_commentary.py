@@ -1,4 +1,4 @@
-"""Replay one archived day of the input channel through the commentary engine.
+"""Replay one archived day of the scores channels through the commentary engine.
 
 Local-only and read-only: fetches the channel's history and the DAY# archive,
 rebuilds the streak state as it stood the evening before, then walks the day
@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 import commentary                                                    # noqa: E402
 import store                                                         # noqa: E402
-from backfill import fetch_history                                   # noqa: E402
+from backfill import fetch_scores_history                            # noqa: E402
 from game_parser import (build_games, make_timestamp_checker,        # noqa: E402
                          match_message, scoring_players, board_heading)
 from scoreboard import (make_session, parse_results, build_avatar_pool,   # noqa: E402
@@ -101,9 +101,10 @@ def streak_bundle(aggs, day, results, games, minimum_players, players_30d):
     return bundle
 
 
-def bot_message(now, content='', components=None, board=False):
-    """A stand-in for a message the bot would have posted, for the quiet gate."""
-    msg = {'id': f'sim-{int(now.timestamp())}-{len(content)}',
+def bot_message(now, channel_id, content='', components=None, board=False):
+    """A stand-in for a message the bot would have posted in channel_id, for the
+    quiet gate (which reads only the sticky's channel)."""
+    msg = {'id': f'sim-{int(now.timestamp())}-{len(content)}', 'channel_id': channel_id,
            'author': {'id': BOT_ID, 'bot': True, 'username': 'scoreboard'},
            'timestamp': now.astimezone(UTC).isoformat(),
            'content': content, 'components': components or [], 'flags': 0}
@@ -202,8 +203,8 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
                 log(ts(msg).astimezone(tz), 'chat',
                     f"{names.get(author, author)}: {(msg.get('content') or '')[:50]!r}")
         if not board_posted and minute >= post_at:
-            visible.insert(0, bot_message(minute, board_heading('Daily Game Scoreboard'),
-                                          board=True))
+            visible.insert(0, bot_message(minute, cfg[store.BOARD_CHANNEL],
+                                          board_heading('Daily Game Scoreboard'), board=True))
             board_posted = True
             log(minute, 'BOARD', "yesterday's scoreboard posts (the bot spoke last from here)")
 
@@ -239,7 +240,7 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
                             if child.get('type') == 10:
                                 for line in child['content'].split('\n'):
                                     print(f"                  {pretty(line, names)}")
-                    visible.insert(0, bot_message(minute, '', post.components))
+                    visible.insert(0, bot_message(minute, tick.channel, '', post.components))
                 else:
                     log(minute, cadence.upper(), f"{post.kind} ({loudness(post, names)})"
                                                  f"{replying(post, visible, names, tz)}")
@@ -249,7 +250,7 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
                                for b in row.get('components', [])]
                     if buttons:
                         print(f"                  [buttons: {' | '.join(buttons)}]")
-                    visible.insert(0, bot_message(minute, post.content))
+                    visible.insert(0, bot_message(minute, tick.channel, post.content))
         minute += timedelta(minutes=1)
         if minute > now_real >= minute - timedelta(minutes=1):
             log(now_real, 'NOW', 'the day is still open; what follows assumes nobody else posts')
@@ -299,7 +300,7 @@ def main():
     ap.add_argument('--midday-hour', type=int, help='override the midday board hour (0-23)')
     args = ap.parse_args()
 
-    configs = [c for c in store.all_configs() if c['input_channel_id']]
+    configs = [c for c in store.all_configs() if c[store.BOARD_CHANNEL]]
     if args.guild:
         configs = [c for c in configs if c['guild_id'] == str(args.guild)]
     if len(configs) != 1:
@@ -321,8 +322,7 @@ def main():
     session = make_session(os.getenv('DISCORD_BOT_TOKEN'))
     start = datetime.strptime(day, store.DAY_FMT).replace(hour=cfg['hours_after_midnight'],
                                                           tzinfo=tz)
-    history = fetch_history(session, cfg['input_channel_id'],
-                            cutoff=start - timedelta(hours=6))
+    history = fetch_scores_history(session, cfg, cutoff=start - timedelta(hours=6))
     # Every kind on unless the caller says otherwise, including the ones that ship
     # off (the nudge): the point of a replay is seeing the whole menu.
     overrides = {t.key: True for t in commentary.TRIGGERS}

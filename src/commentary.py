@@ -37,10 +37,16 @@ Kinds:
           milestones, ties). They ride under whatever body posts, or post on
           their own when no body is due.
 
+Where: every post goes to the sticky's channel (store.sticky_channel), the
+board channel unless the server gave the sticky one of its own. The extra
+scores channels are read, never posted in.
+
 Replies: an event can name the message it answers (`reply_to`), and its post
 then goes out as a Discord reply to that message: a welcome answers the
-newcomer's first result, a streak milestone the result that reached it. A lead
-line answers nothing (see detect_lead).
+newcomer's first result, a streak milestone the result that reached it. A
+reply can't cross channels, so a result posted in another scores channel is
+answered by a plain post naming its player (Tick.answerable). A lead line
+answers nothing (see detect_lead).
 A post replies to one message or to none, and the first event decides which:
 an event that does not fit waits for a later pass (compose).
 
@@ -165,7 +171,8 @@ class Tick:
     names: dict          # {uid: display name}, the board's mention fallback
     state: dict          # {'announced': [event ids that have gone out today]}
     board_posted: bool   # the board covering yesterday has gone out (or there is none)
-    unanswered: list     # the bot's own messages since anyone else spoke, newest first
+    channel: str         # where the posts go: the sticky's channel
+    unanswered: list     # the bot's own messages there since anyone else spoke, newest first
 
     @property
     def hour(self):
@@ -183,12 +190,18 @@ class Tick:
 
     @cached_property
     def first_posts(self):
-        """{uid: id of the message holding their first result today}, in the
-        order they first posted."""
+        """{uid: the message holding their first result today}, in the order
+        they first posted."""
         first = {}
         for msg, _, uid, _ in self.posts:
-            first.setdefault(uid, msg['id'])
+            first.setdefault(uid, msg)
         return first
+
+    def answerable(self, msg):
+        """msg's id when a post can answer it as a reply, or None: Discord
+        replies only within a channel, so a result posted in another scores
+        channel than the one the posts go to gets a plain post instead."""
+        return msg['id'] if msg.get('channel_id') == self.channel else None
 
     @cached_property
     def scored(self):
@@ -247,8 +260,10 @@ def make_tick(cfg, now, messages, results, puzzle_numbers, posts, streaks, aggs,
               player_aggs, state, bot_id):
     """Assemble a Tick from what a pass has already fetched and parsed. Pure:
     the day arithmetic, the roster off the aggregate partition, and the two
-    gate flags, so both passes build exactly the same view of the day. posts
-    arrive newest first, as parse_results fills them."""
+    gate flags, so both passes build exactly the same view of the day.
+    messages are every scores channel's, merged, and posts arrive newest first,
+    as parse_results fills them. The quiet rule reads only the channel the
+    posts go to: talk elsewhere doesn't answer the bot there."""
     tz = now.tzinfo
     today = reference_date(now, tz, cfg['hours_after_midnight'])
     day = store.day_str(today)
@@ -259,6 +274,7 @@ def make_tick(cfg, now, messages, results, puzzle_numbers, posts, streaks, aggs,
              for uid in (item.get('players') or ())}
     board_posted = (not cfg['daily_enabled']
                     or (cfg['last_posted_day'] or '') >= store.prev_day_str(day))
+    channel = store.sticky_channel(cfg)
     return Tick(
         cfg=cfg, now=now, today=today, day=day, start=start, close=close,
         results=results, posts=list(reversed(posts or ())),
@@ -267,7 +283,9 @@ def make_tick(cfg, now, messages, results, puzzle_numbers, posts, streaks, aggs,
         rotation=store.current_rotation(cfg, day), streaks=streaks,
         known_players=known, player_aggs=player_aggs or (lambda uid: {}),
         names=build_name_map(messages), state=state or {},
-        board_posted=board_posted, unanswered=unanswered_posts(messages, bot_id))
+        board_posted=board_posted, channel=channel,
+        unanswered=unanswered_posts([m for m in messages if m.get('channel_id') == channel],
+                                    bot_id))
 
 
 @dataclass
@@ -754,8 +772,8 @@ def detect_first_play(tick):
     # Until yesterday is folded, someone who started yesterday still looks new.
     if not folded_through_yesterday(tick):
         return []
-    return [{'id': f'first:{uid}', 'uid': uid, 'reply_to': msg_id}
-            for uid, msg_id in tick.first_posts.items() if uid not in tick.known_players]
+    return [{'id': f'first:{uid}', 'uid': uid, 'reply_to': tick.answerable(msg)}
+            for uid, msg in tick.first_posts.items() if uid not in tick.known_players]
 
 
 def render_first_play(events, tick):
@@ -995,7 +1013,7 @@ def detect_streak(tick):
             n = store.display_streak(aggs.get(sk), tick.day, True)
             if is_milestone(n):
                 events.append({'id': f"streak:{uid}:{streak or 'day'}", 'uid': uid,
-                               'game': streak, 'n': n, 'reply_to': msg['id'],
+                               'game': streak, 'n': n, 'reply_to': tick.answerable(msg),
                                'shared': len(holders[msg['id']]) > 1})
     return events
 
@@ -1022,7 +1040,9 @@ def render_streak(events, tick):
     """One line per player, naming every milestone their result reached, the
     day streak first, then a gray pointer at /stats. "You're" when the message
     answered is theirs alone, their name when it is a shared grid, where "you"
-    could be anyone in it. From STREAK_WOW days on, the line opens with "Wow!".
+    could be anyone in it, or when the line answers no message at all (a
+    result in another scores channel). From STREAK_WOW days on, the line
+    opens with "Wow!".
 
     A day streak as long as a game streak the same result reached is left
     out: they played that game on every day of it, so it would say the same
@@ -1036,7 +1056,8 @@ def render_streak(events, tick):
         streaks = sorted((e for e in streaks if e['game'] or e['n'] not in game_lengths),
                          key=lambda e: (e['game'] is not None, -e['n']))
         wow = 'Wow! ' if max(e['n'] for e in streaks) >= STREAK_WOW else ''
-        who = f'{mention(uid)} is' if any(e.get('shared') for e in streaks) else "You're"
+        named = any(e.get('shared') or not e.get('reply_to') for e in streaks)
+        who = f'{mention(uid)} is' if named else "You're"
         phrases = and_list([streak_phrase(tick, e) for e in streaks])
         lines.append(f'{wow}{who} on {phrases}! Keep it up!')
     lines.append('-# `/stats` shows all your streaks')
@@ -1106,8 +1127,8 @@ def sample_tie(tick):
 # add a message kind, add an entry.
 
 TRIGGERS = [
-    # waits=NEVER for midday's reason and one of its own: where input and output
-    # are one channel (the default a fresh server is pointed at), a quiet day
+    # waits=NEVER for midday's reason and one of its own: where the board and the
+    # sticky share a channel (the default a fresh server is pointed at), a quiet day
     # never clears the morning board out of `unanswered`, and a quiet day is
     # precisely when this kind has the most to say -- every server streak is
     # on the line.

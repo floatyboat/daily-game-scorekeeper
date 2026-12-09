@@ -61,15 +61,18 @@ PERM_ADMINISTRATOR = 0x8
 PERM_MANAGE_GUILD = 0x20
 
 # What the bot has to hold in each channel it is pointed at (store.CHANNEL_FIELDS).
-# The scores channel is read back and posted in (the sticky, commentary); the
-# board channel is posted in. /setup refuses a channel short of these, and the
+# Every one of them is read for results; the board channel and the sticky's are
+# posted in as well (the board, the sticky, the commentary), and the extra
+# scores channels never are. /setup refuses a channel short of these, and the
 # daily lambda names what the board channel lacks when it refuses a post.
 PERM_VIEW_CHANNEL = 0x400
 PERM_SEND_MESSAGES = 0x800
 PERM_READ_MESSAGE_HISTORY = 0x10000
+_READ = PERM_VIEW_CHANNEL | PERM_READ_MESSAGE_HISTORY
 CHANNEL_NEEDS = {
-    'input_channel_id': PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES | PERM_READ_MESSAGE_HISTORY,
-    'output_channel_id': PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES,
+    store.BOARD_CHANNEL: _READ | PERM_SEND_MESSAGES,
+    store.STICKY_CHANNEL: _READ | PERM_SEND_MESSAGES,
+    store.EXTRA_INPUTS: _READ,
 }
 # Each of those by the name Discord's channel settings give it, in their order.
 PERMISSION_NAMES = {
@@ -200,21 +203,30 @@ def missing_permissions(channel, needs, member, roles):
     return needs & ~held
 
 
-def bot_missing_permissions(session, channel, needs, bot_id):
-    """missing_permissions for the bot in `channel` (a GET /channels payload):
-    two more reads, its roles and the guild's. Raises when either fails, so the
-    caller decides what a check that couldn't be made means."""
-    guild = f"{DISCORD_API_BASE}/guilds/{channel['guild_id']}"
+def bot_standing(session, guild_id, bot_id):
+    """(member, roles): the bot's membership in the guild and the guild's roles,
+    what missing_permissions weighs a channel's overwrites against. The same
+    for every channel in the guild, so a caller checking several reads them
+    once. Raises when either read fails, so the caller decides what a check
+    that couldn't be made means."""
+    guild = f'{DISCORD_API_BASE}/guilds/{guild_id}'
     member = session.get(f'{guild}/members/{bot_id}')
     member.raise_for_status()
     roles = session.get(f'{guild}/roles')
     roles.raise_for_status()
-    return missing_permissions(channel, needs, member.json(), roles.json())
+    return member.json(), roles.json()
 
 
-def listing(items):
-    """'a', 'a and b', 'a, b and c'."""
-    return items[0] if len(items) == 1 else ', '.join(items[:-1]) + ' and ' + items[-1]
+def bot_missing_permissions(session, channel, needs, bot_id):
+    """missing_permissions for the bot in `channel` (a GET /channels payload),
+    with its standing read for the purpose."""
+    return missing_permissions(channel, needs,
+                               *bot_standing(session, channel['guild_id'], bot_id))
+
+
+def listing(items, conjunction='and'):
+    """'a', 'a and b', 'a, b and c' -- or 'a, b or c'."""
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} {conjunction} {items[-1]}"
 
 
 def permission_names(bits):
@@ -432,6 +444,36 @@ def fetch_messages(session, channel_id, limit=100):
         if len(page) < page_size:
             break
     return messages
+
+
+def fetch_channels(session, channel_ids, limit=100):
+    """{channel_id: its newest `limit` messages, newest first} for each of
+    channel_ids (store.input_channels).
+
+    A channel Discord refuses or no longer has (403, 404) is left out, with a
+    log line, rather than raised: a scores channel an admin has since locked or
+    deleted must not cost every other channel its results, the board its post
+    or the sticky its pass. Any other failure raises, as fetch_messages does,
+    so a transient one fails the run whole and the next tick retries it.
+    """
+    by_channel = {}
+    for channel_id in channel_ids:
+        try:
+            by_channel[channel_id] = fetch_messages(session, channel_id, limit=limit)
+        except requests.HTTPError as e:
+            if e.response is None or e.response.status_code not in (403, 404):
+                raise
+            print(f'channel {channel_id}: not read, Discord answered {e.response.status_code}')
+    return by_channel
+
+
+def merged(by_channel):
+    """Every channel's messages as one list, newest first: the order a single
+    channel's fetch hands back, which the parse relies on to keep a player's
+    earliest result in a game wherever they posted it. Message ids are
+    snowflakes, ordered by when they were sent whatever the channel."""
+    return sorted((m for msgs in by_channel.values() for m in msgs),
+                  key=lambda m: int(m['id']), reverse=True)
 
 
 # Discord's page size for the bot's own guild list. A bot past one page is
