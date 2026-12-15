@@ -1341,20 +1341,27 @@ GAME_SPECS = [
         # flies: Hall of Famer from 650 is the ace (`ace`), Out of Town from
         # 430 great and Left the Building from 330 good.
         #
-        # The heading carries the whole result ('BISCUIT #11 — 556 / 710'),
-        # and the line under it names the band and how the game was played. A
-        # game replayed from the archive marks its heading ('BISCUIT #5
-        # (archive) —'), which the pattern refuses by wanting the dash straight
-        # after the number. A game played with the clock switched off ends
-        # that line with ' · no clock'; the site keeps those off its own
-        # leaderboard, and the parse declines them for the same reason.
+        # The share has had two layouts, and the pattern takes both, since the
+        # first is what a replay of channel history (tools/backfill.py) finds.
+        # Since mid-December 2026 the heading is the number alone ('BISCUIT
+        # #20'), with the score on the line under it ('420 / 710'), closing on
+        # the player's streak when there is one (' · 3 in a row'). Before that
+        # the heading carried the whole result after a dash ('BISCUIT #11 —
+        # 556 / 710'), over a line naming the band and how the game was
+        # played. A game replayed from the archive marks its heading in both
+        # ('BISCUIT #5 (archive)'), which the pattern refuses by wanting the
+        # score straight after the number. A game played with the clock
+        # switched off ended the first layout's second line with ' · no
+        # clock'; the site keeps those off its own leaderboard, and the parse
+        # declines them for the same reason. The current layout no longer
+        # marks them, so a no-clock game shared in it counts like any other.
         #
         # The site puts each new game up by hand in the late afternoon,
         # Toronto time, so a game shared after that already carries the next
         # day's number and lands on the next day's board. The count runs from
         # 26 November 2026, the day the first game closed.
         pattern=lambda ref, n: re.compile(
-            rf'BISCUIT #{n}\s*[—–-]\s*(\d+)\s*/\s*\d+\s*([^\n]*)', re.IGNORECASE),
+            rf'BISCUIT #{n}(?:\s*[—–-]\s*|\s+)(\d+)\s*/\s*\d+\s*([^\n]*)', re.IGNORECASE),
         parse=lambda m, c: ((None, {}) if 'no clock' in m.group(2).lower()
                             else (int(m.group(1)), {})),
     ),
