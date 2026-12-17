@@ -165,7 +165,7 @@ few enough values is a menu, anything else a text box.
 | `rotation_off_mode` | Board | `shown` | Board display of off-rotation plays: `shown` below the scored games, or `hidden` |
 | `pin_keep_days` | Board | `30` | Days of boards kept pinned (1–`PIN_CAP`); older ones are unpinned |
 | `daily_shame` | Board | `true` | Whether the posted board lists who skipped each scored game as a 💩 DNF, on the placement scale only |
-| `rotation_count` | Rotation | `5` | Games in the daily rotation, fixed games included; the upper bound is `len(GAME_SPECS)` (currently 29), so adding a game widens it; the form offers a menu while the values fit in one (25 games or fewer) and a text box past that, as now, and reads either shape back |
+| `rotation_count` | Rotation | `5` | Games in the daily rotation, fixed games included; the upper bound is `len(GAME_SPECS)` (currently 33), so adding a game widens it; the form offers a menu while the values fit in one (25 games or fewer) and a text box past that, as now, and reads either shape back |
 | `rotation_mode` | Rotation | `swap` | `swap` replaces under-played members, `random` re-draws daily |
 | `rotation_keep_players` | Rotation | `5` | Swap threshold to hold a seat: a scored game under it rotates out |
 | `rotation_promote_players` | Rotation | `5` | Swap threshold to win a seat: an off-rotation game reaching it rotates in |
@@ -232,7 +232,8 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
 ## Games and per-server settings
 
 - Each game is one `GameSpec` in `game_parser.GAME_SPECS`, carrying its key, title, emoji,
-  metric, URL, puzzle-number function, match pattern, score parser, and `disabled` flag.
+  metric, URL, puzzle-number function, match pattern, score parser, and `disabled` and
+  `off_rotation` flags.
 - Each game has six settings per guild (`store.GAME_FIELDS`), each a map holding just the
   games the guild has explicitly chosen for, even a choice that matches today's default,
   so a newly added game, or one a guild never touched, reaches it with its coded default
@@ -249,6 +250,9 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
 
   `GameSpec.disabled` is the default of `game_play` and `game_rotation` only: a game that
   ships off is counted everywhere, but starts out of the rotation and off `/play`.
+  `GameSpec.off_rotation` holds a game that isn't disabled out of the rotation alone, so
+  it starts on `/play` and counted but scores only where a guild puts it in the rotation
+  or runs without one (Anthropeum, Guesstination, Hintercontinental).
 - Flipping a *shipped* game's default moves every guild with no explicit choice for it in
   `game_rotation` or `game_play`, which includes guilds that chose for other games but
   never that one. Before such a flip, `tools/hold_game_default.py <key> --write` writes
@@ -261,13 +265,15 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
   mistakes, `time` and `timed_win` seconds, travle +N, `score`, `golf` and `maptap` the
   points themselves, Fermi the percentile its share reports (`top 66%`) rather than the
   multiple it ranks on, whose scale belongs to the day's puzzle and not to the player, and
-  `beat` (Targon Climb, Chainle) the share of the day's players its share says it beat
-  (`Higher than 61% of players today`, `Beat 88% of players`) rather than the points it
-  ranks on, for the same reason. Lower is
-  better, except for the metrics that count upward (`HIGHER_IS_BETTER`: `score`, `maptap`,
-  `beat`), which read the same way round as they rank. A score game still carries its
-  real ceiling in `total` (Targon Climb 7000, Chronophoto and Chainle 5000, MapTap 1000,
-  Biscuit 710, Krillion and Eraly 700, Size It Up and Farflung 500, Perceptle 100), because
+  `beat` (Targon Climb, Chainle, Anthropeum) the share of the day's players its share says
+  it beat (`Higher than 61% of players today`, `Beat 88% of players`, or Anthropeum's
+  `top 81% of players today` read as 19% beaten) rather than the points it ranks on, for
+  the same reason. Lower is better, except for the metrics that count upward
+  (`HIGHER_IS_BETTER`: `score`, `maptap`, `beat`), which read the same way round as they
+  rank. A score game still carries its
+  real ceiling in `total` (Anthropeum 100000, Targon Climb 7000, Chronophoto and Chainle
+  5000, MapTap 1000, Biscuit 710, Krillion and Eraly 700, Size It Up, Farflung and
+  Guesstination 500, Hintercontinental 400, Perceptle 100, Catfishing 10), because
   that is what a result has to reach to be aced — no score game's board line prints it, so
   the ceiling never reads as a fraction, while guesses, connections and cryptic lines keep
   their "/N". Where the ceiling is out of practical reach, `GameSpec.ace` sets a lower bar:

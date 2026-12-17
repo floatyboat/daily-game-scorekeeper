@@ -1,12 +1,13 @@
 """Hold servers that chose their own games where they stand before a game's default flips.
 
 Local-only tooling (never deployed). A game's `disabled` flag is its default
-place in the rotation and on /play, and each of those settings stores only the
-games a server has chosen. So flipping the flag on a shipped game moves every
-server that never chose for that game. That is the point for servers still on
-the defaults, but it also reaches servers that picked their own games, which
-would find one added to or dropped from a list they chose. Counting is on for
-every game whatever the flag says, so a flip never changes what is counted.
+place in the rotation and on /play (`off_rotation` its place in the rotation
+alone), and each of those settings stores only the games a server has chosen.
+So flipping either flag on a shipped game moves every server that never chose
+for that game. That is the point for servers still on the defaults, but it
+also reaches servers that picked their own games, which would find one added
+to or dropped from a list they chose. Counting is on for every game whatever
+the flags say, so a flip never changes what is counted.
 Run from the repository root, BEFORE the flip, against the code that still
 carries the old default:
 
@@ -39,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 from game_parser import GAME_SPECS                                   # noqa: E402
 import store                                                         # noqa: E402
 
-# The per-game settings whose default the `disabled` flag decides.
+# The per-game settings whose defaults the `disabled` and `off_rotation` flags decide.
 FLAGGED = (store.ROTATION, store.PLAY)
 
 

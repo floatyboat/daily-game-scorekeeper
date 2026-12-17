@@ -31,41 +31,45 @@ and the bot picks it up.
 
 ## Games supported
 
-| Game | Link | In the rotation and on `/play` by default |
-|---|---|---|
-| Bandle | https://bandle.app/daily | yes |
-| Biscuit | https://biscuit.puckdoku.com | no |
-| Chainle | https://chainle.io | yes |
-| Chronophoto | https://www.chronophoto.app/?mode=daily | yes |
-| Color | https://dialed.gg/color?d=1 | yes |
-| Color-Toon | https://dialed.gg/color2?d=1 | yes |
-| Connections | https://www.nytimes.com/games/connections | yes |
-| Costcodle | https://costcodle.com | no |
-| Enclose | https://enclose.horse | yes |
-| Eraly | https://eraly.io | yes |
-| Farflung | https://farflung.game | yes |
-| Fermi | https://fermi.gg | yes |
-| Flagle | https://flagle.org | no |
-| Gerrymandle | https://gerrymandle.com | yes |
-| Globle | https://globle.org | no |
-| Krillion | https://krillion.io | yes |
-| MapTap | https://maptap.gg | yes |
-| Minute Cryptic | https://www.minutecryptic.com | yes |
-| Perceptle | https://perceptle.com | yes |
-| Pips | https://www.nytimes.com/games/pips | yes |
-| Quizl | https://quizl.io | yes |
-| Seldom | https://www.playseldom.com | no |
-| Size It Up | https://magnitudle.com/size-it-up | no |
-| Sound | https://dialed.gg/sound?d=1 | no |
-| Sports Connections | https://www.nytimes.com/athletic/connections-sports-edition | yes |
-| Targon Climb | https://targonclimb.com | no |
-| Travle | https://travle.earth | yes |
-| Wordle | https://www.nytimes.com/games/wordle | yes |
-| Worldle | https://worldlegame.io | no |
+| Game | Link | On `/play` by default | In the rotation by default |
+|---|---|---|---|
+| Anthropeum | https://anthropeum.com | yes | no |
+| Bandle | https://bandle.app/daily | yes | yes |
+| Biscuit | https://biscuit.puckdoku.com | no | no |
+| Catfishing | https://catfishing.net | yes | yes |
+| Chainle | https://chainle.io | yes | yes |
+| Chronophoto | https://www.chronophoto.app/?mode=daily | yes | yes |
+| Color | https://dialed.gg/color?d=1 | yes | yes |
+| Color-Toon | https://dialed.gg/color2?d=1 | yes | yes |
+| Connections | https://www.nytimes.com/games/connections | yes | yes |
+| Costcodle | https://costcodle.com | no | no |
+| Enclose | https://enclose.horse | yes | yes |
+| Eraly | https://eraly.io | yes | yes |
+| Farflung | https://farflung.game | yes | yes |
+| Fermi | https://fermi.gg | yes | yes |
+| Flagle | https://flagle.org | no | no |
+| Gerrymandle | https://gerrymandle.com | yes | yes |
+| Globle | https://globle.org | no | no |
+| Guesstination | https://geographido.com/oracle-guesser | yes | no |
+| Hintercontinental | https://geographido.com/oracle-master | yes | no |
+| Krillion | https://krillion.io | yes | yes |
+| MapTap | https://maptap.gg | yes | yes |
+| Minute Cryptic | https://www.minutecryptic.com | yes | yes |
+| Perceptle | https://perceptle.com | yes | yes |
+| Pips | https://www.nytimes.com/games/pips | yes | yes |
+| Quizl | https://quizl.io | yes | yes |
+| Seldom | https://www.playseldom.com | no | no |
+| Size It Up | https://magnitudle.com/size-it-up | no | no |
+| Sound | https://dialed.gg/sound?d=1 | no | no |
+| Sports Connections | https://www.nytimes.com/athletic/connections-sports-edition | yes | yes |
+| Targon Climb | https://targonclimb.com | no | no |
+| Travle | https://travle.earth | yes | yes |
+| Wordle | https://www.nytimes.com/games/wordle | yes | yes |
+| Worldle | https://worldlegame.io | no | no |
 
 Every server counts every game from the start: a result for any of them lands on the
-board, builds streaks and gets its reactions. The column above is only where a game
-starts out in the rotation and on `/play`, and each of a game's settings can be changed
+board, builds streaks and gets its reactions. The last two columns are only where a game
+starts out on `/play` and in the rotation, and each of a game's settings can be changed
 per server under **Games** in `/setup`.
 
 Wordle counts pasted share text everywhere. Results the official Wordle Discord bot posts
@@ -420,11 +424,12 @@ people being thanked.
 
 ## Changing a game's default
 
-A game's `disabled` flag is where it starts out in the rotation and on `/play` (every game
+A game's `disabled` flag is where it starts out in the rotation and on `/play`, and
+`off_rotation` keeps a game that is on `/play` out of the rotation all the same (every game
 is counted regardless). Each of those settings stores only the games a server has chosen
-for, so flipping the flag reaches every server that never chose for that game — including
-servers that picked their own games. To leave those where they stand, hold them first,
-while the code still carries the old default:
+for, so flipping either flag reaches every server that never chose for that game —
+including servers that picked their own games. To leave those where they stand, hold them
+first, while the code still carries the old default:
 
 ```bash
 dotenv run -- python3 tools/hold_game_default.py seldom           # preview, writes nothing

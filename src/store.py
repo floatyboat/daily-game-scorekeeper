@@ -172,11 +172,18 @@ def _overrides(value):
     return {k: bool(v) for k, v in (value or {}).items()}
 
 
-def _on_by_default(spec):
-    """Where a game stands in /play and the rotation before a server chooses:
-    GameSpec.disabled is the one default both follow. Counting, reactions and
-    link stripping ignore it, since they are on for every game."""
+def _on_play_by_default(spec):
+    """Where a game stands on /play before a server chooses: on, unless
+    GameSpec.disabled. Counting, reactions and link stripping ignore it, since
+    they are on for every game."""
     return not spec.disabled
+
+
+def _in_rotation_by_default(spec):
+    """Where a game stands in the rotation before a server chooses: wherever it
+    stands on /play, unless GameSpec.off_rotation holds it out -- a game listed
+    to play that scores only once a server picks it."""
+    return _on_play_by_default(spec) and not spec.off_rotation
 
 
 # The per-game settings by name, for the code that reads them (games_with).
@@ -284,13 +291,13 @@ CONFIG_FIELDS = [
                 describe='Read from the scores channels, onto the board and into streaks. '
                          'Off ignores it'),
     ConfigField(PLAY, default={}, coerce=_overrides, section='games_play',
-                label='On /play', per_game=_on_by_default,
+                label='On /play', per_game=_on_play_by_default,
                 describe='Listed as a link to play, in /play and on the sticky'),
     # The games the daily draw picks from. A counted game outside them still
     # shows on the board, for no points. Unused while the rotation is off,
     # when every counted game scores.
     ConfigField(ROTATION, default={}, coerce=_overrides, section='games_rotation',
-                label='In the rotation', per_game=_on_by_default,
+                label='In the rotation', per_game=_in_rotation_by_default,
                 describe="The games each day's draw picks from. Outside it a game is "
                          'counted for no points'),
     # Seated in every draw, and so in the rotation whatever the setting above
