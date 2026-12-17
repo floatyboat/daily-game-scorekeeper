@@ -499,6 +499,13 @@ class GameSpec:
                 it on a shipped game would also move guilds that chose for
                 other games but never this one: tools/hold_game_default.py
                 writes their current state in first.
+      off_rotation
+                for a game that isn't `disabled`, out of the rotation by
+                default all the same: a guild starts with it on /play and
+                counted, on the board for no points until the guild puts it
+                in the rotation (or runs without one, when every counted game
+                scores). The same care applies to flipping it as to
+                `disabled`.
       breakpoints
                 (great, good): where a result stops being great, and where it
                 stops being good, for the reaction the sticky pass puts on
@@ -532,6 +539,7 @@ class GameSpec:
     needs_timestamp: bool = False
     total_key: str = None       # puzzle_numbers key that overrides `total`
     disabled: bool = False
+    off_rotation: bool = False  # on /play by default, yet out of the rotation
     breakpoints: tuple = None   # (great, good), see performance_tier
     ace: int = None             # counting-up games only; None aces at `total`
 
@@ -878,6 +886,51 @@ def _parse_costcodle(m, content):
     score_str = m.group(1)
     score = COSTCODLE_TOTAL + 1 if score_str.upper() == 'X' else int(score_str)
     return score, {}
+
+
+def _parse_catfishing(m, content):
+    """The score off the heading. A close answer is worth half a right one, so
+    a score can end in .5 ('#899 - 6.5/10'); a whole one stays an int, so the
+    board line reads '7' rather than '7.0'."""
+    score = float(m.group(1))
+    return (int(score) if score.is_integer() else score), {}
+
+
+# A total as the browser sharing it writes it, in its own locale's style:
+# grouped by a comma, a period, an apostrophe or a space of any width, or not
+# at all -- in threes, or past 99,999 in India's twos ('1,00,000'). It has to
+# end on a digit, so the space in front of whatever follows is never taken in.
+_LOCALE_NUMBER = r"\d(?:[\d,.'’\u00a0\u202f ]*\d)?"
+
+
+def _parse_anthropeum(m, content):
+    """(points, share of the day's players beaten) -- the beat metric's two
+    halves, as with Targon Climb: the total ranks, its standing tiers.
+
+    The share gives the standing the other way up, as the top N% of the day's
+    players the total sits in, so 100 - N is the share beaten. A share made
+    before the day's figures had loaded carries none; it still scores, it just
+    has no tier.
+    """
+    top = m.group(2)
+    return (int(re.sub(r'\D', '', m.group(1))),
+            100 - int(top) if top is not None else None), {}
+
+
+def _geographido_oracle(name):
+    """The sentence a geographido.com Oracle daily shares for the game called
+    `name` ('I got 444 / 500 pts · 5/5 solved in today’s Oracle 1:
+    Guesstination!'), its points in group 1.
+
+    It names no puzzle and no date, only "today’s" -- which a past day played
+    from the site's archive replaces with that day ("Fri, Dec 12’s"), so the
+    word alone keeps a replay off. The games' numbering in front of the name
+    ('Oracle 1:') is let pass rather than pinned.
+    """
+    return re.compile(
+        r'I got (\d+)\s*/\s*\d+\s*pts\s*·\s*\d+\s*/\s*\d+\s*solved\s+in\s+'
+        rf"today['’]s\s+[^\n!]*?{name}\b",
+        re.IGNORECASE)
 
 
 # --- The single source of truth ------------------------------------------------
@@ -1392,6 +1445,101 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(rf'Targon Climb #{n}\b\s*·?\s*(\d[\d,]*)\s*m\b',
                                           re.IGNORECASE),
         parse=_parse_targonclimb,
+    ),
+    GameSpec(
+        key='catfishing', emoji='🐈', title='Catfishing', metric='score',
+        total=10, url='https://catfishing.net',
+        breakpoints=(8, 5),
+        puzzle=lambda ref: (ref - datetime(2024, 6, 23)).days,
+        # Ten Wikipedia articles a day, each to be named from nothing but its
+        # categories: a right answer scores 1 and a close one half
+        # (_parse_catfishing), so higher is better, out of 10. The breakpoints
+        # are the site's own line and half the day: from 8 its share adds a
+        # 🎉, and from 5 half the day was named.
+        #
+        # The share opens on the site's address -- plain, as a link, in angle
+        # brackets or as 'catfishing dot net', whichever the player picked --
+        # over the heading that carries the whole result ('#899 - 6.5/10'),
+        # then the answers as two rows of five emoji whose set changes with
+        # the season. Only the heading is read. A share made for Markdown
+        # escapes its '#' ('\#899'), which the pattern takes. The number after
+        # the slash counts only the questions the day showed, so a day with
+        # one withdrawn shares out of 9; the ceiling stays 10 all the same.
+        #
+        # A past day replayed from the archive shares the same text under its
+        # own day's number, which alone keeps it off today's board. The number
+        # turns over at the player's own midnight.
+        pattern=lambda ref, n: re.compile(
+            rf'catfishing(?:\.net|\s+dot\s+net)>?\s*\\?#{n}\s*-\s*(\d+(?:\.\d+)?)\s*/',
+            re.IGNORECASE),
+        parse=_parse_catfishing,
+    ),
+    GameSpec(
+        key='anthropeum', emoji='🏺', title='Anthropeum', metric='beat',
+        total=100000, url='https://anthropeum.com', off_rotation=True,
+        breakpoints=(75, 50),
+        puzzle=lambda ref: f'{ref.month}/{ref.day}/{ref.year}',
+        # Ten artifacts a day, each placed on a map and in a year and paid up
+        # to 5,000 for the place and 5,000 for the year, so higher is better,
+        # with a ceiling of 100,000. The share also says where the total
+        # stands among everyone who has played the day ('top 81% of players
+        # today'), and both are kept, the beat metric as with Targon Climb:
+        # the points rank the board, the share of the field beaten tiers the
+        # reaction (_parse_anthropeum turns the site's top N% into it). The top
+        # quarter is great, the top half good, and the top 1% (FIELD_ACE) the
+        # ace, as is a perfect 100,000.
+        #
+        # The heading carries the date, the month always in English
+        # ('Anthropeum.com · Nov 10 2026'), over a square for each artifact,
+        # then the total, grouped the way the player's browser writes numbers
+        # ('58,014', '58.014', '58 014'), and the standing. The date is the
+        # player's own and the only thing tying a share to its day, so the
+        # pattern holds all of it to the board's day; a past day can't be
+        # replayed. The first shares closed on a '!' the site has since
+        # dropped, and nothing after the standing is read.
+        pattern=lambda ref, n: re.compile(
+            rf'Anthropeum\.com\s*·\s*{ref.strftime("%b")}\s+{ref.day}\s+{ref.year}\D*?'
+            rf'({_LOCALE_NUMBER})(?:\s*·\s*top\s+(\d+)%)?',
+            re.IGNORECASE),
+        parse=_parse_anthropeum,
+    ),
+    GameSpec(
+        key='guesstination', emoji='🧳', title='Guesstination', metric='score',
+        total=500, url='https://geographido.com/oracle-guesser', needs_timestamp=True,
+        off_rotation=True,
+        breakpoints=(430, 344),
+        puzzle=lambda ref: f'{ref.strftime("%B")} {ref.day}',
+        # Five countries a day, each to be named from the one-word clues an
+        # oracle gives: 100 for a country named on the first clue, 2 fewer for
+        # each clue after it down to 86, nothing for one never named. So higher
+        # is better, with a ceiling of 500, and the breakpoints are how many
+        # were named: five can't make less than 430, four less than 344 nor
+        # three more than 300, so the whole day is great and all but one good.
+        #
+        # The share is a sentence (_geographido_oracle), then a tick or a cross
+        # for each country and the game's link; only the sentence is read. It
+        # names no puzzle and no date, so like Globle's the result is tied to
+        # its posting window. The site turns the day over at midnight New York.
+        pattern=lambda ref, n: _geographido_oracle('Guesstination'),
+        parse=lambda m, c: (int(m.group(1)), {}),
+    ),
+    GameSpec(
+        key='hintercontinental', emoji='🌐', title='Hintercontinental', metric='score',
+        total=400, url='https://geographido.com/oracle-master', needs_timestamp=True,
+        off_rotation=True,
+        breakpoints=(344, 258),
+        puzzle=lambda ref: f'{ref.strftime("%B")} {ref.day}',
+        # Guesstination turned around: the player writes the one-word clues and
+        # the oracle guesses, four countries a day, paid the same way -- 100
+        # for a country it names on the first clue, 2 fewer for each clue after
+        # it down to 86, nothing for one it never names. So higher is better,
+        # with a ceiling of 400 (500 until 29 November 2026, when the day was
+        # five), and the breakpoints are again how many were named: all four
+        # can't make less than 344, three less than 258 nor two more than 200.
+        # The share reads like Guesstination's, and is held to its posting
+        # window the same way.
+        pattern=lambda ref, n: _geographido_oracle('Hintercontinental'),
+        parse=lambda m, c: (int(m.group(1)), {}),
     ),
 ]
 
@@ -2530,10 +2678,10 @@ def over_budget(components):
 # How a board is rendered. The full style is what every board has always used;
 # the ladder below relaxes one field at a time when a cap is exceeded.
 _Style = namedtuple('_Style', 'separators merge_games no_shows totals '
-                              'mention_limit urls game_streaks')
+                              'mention_limit urls puzzle_labels game_streaks')
 _FULL_STYLE = _Style(separators=True, merge_games=False, no_shows=True,
                      totals=True, mention_limit=None, urls=True,
-                     game_streaks=True)
+                     puzzle_labels=True, game_streaks=True)
 
 # (field, relaxed value, the cap it relieves), least-lossy first.
 #
@@ -2544,16 +2692,18 @@ _FULL_STYLE = _Style(separators=True, merge_games=False, no_shows=True,
 # budget -- a text-heavy board keeps its separators, and a game-heavy one keeps
 # every mention. Ordered so the board gives up decoration before it gives up
 # information: dividers, then per-game structure, then the no-show lines, then
-# the scale each score is out of, then pings below the podium, then links, then
-# the last pings, and only at the end the streaks -- the server line, the
-# per-game fire suffixes and the "streak ended" callouts, which are the one
-# thing on the board a player cannot read off their own line. No rung drops a
-# game or a RESULT, so the board stays complete however far down the ladder it
-# goes -- a board that silently omits a game is indistinguishable from one an
-# admin turned off. The no-show lines are the one exception, and go first among
-# the text rungs precisely because they are the exception: they restate a
-# ranking the points summary already reflects, so a board under pressure loses
-# nothing that was actually played by dropping them.
+# the scale each score is out of, then pings below the podium, then links and
+# the puzzle numbers beside them (the board's date already says which puzzle
+# each game's was), then the last pings, and only at the end the streaks --
+# the server line, the per-game fire suffixes and the "streak ended" callouts,
+# which are the one thing on the board a player cannot read off their own
+# line. No rung drops a game or a RESULT, so the board stays complete however
+# far down the ladder it goes -- a board that silently omits a game is
+# indistinguishable from one an admin turned off. The no-show lines are the
+# one exception, and go first among the text rungs precisely because they are
+# the exception: they restate a ranking the points summary already reflects, so
+# a board under pressure loses nothing that was actually played by dropping
+# them.
 #
 # Past the last rung the text is irreducible: a line is down to a name, a score
 # and a newline, and 4000 characters holds around 200-230 of those however the
@@ -2568,6 +2718,7 @@ _REDUCTIONS = (
     ('totals', False, 'text'),
     ('mention_limit', PODIUM, 'text'),
     ('urls', False, 'text'),
+    ('puzzle_labels', False, 'text'),
     ('mention_limit', 0, 'text'),
     ('game_streaks', False, 'text'),
 )
@@ -2823,9 +2974,9 @@ def _render_scoreboard(results, reference_date, puzzle_numbers, title,
                       for g in qualified} if pool else {}
 
     def game_text(game):
-        puzzle_label = _puzzle_label(game.puzzle, reference_date)
         titled = f"[{game.title}]({game.url})" if style.urls else game.title
-        score_text = f"**{titled} {game.emoji} {puzzle_label}**"
+        label = f" {_puzzle_label(game.puzzle, reference_date)}" if style.puzzle_labels else ''
+        score_text = f"**{titled} {game.emoji}{label}**"
         streak = game_streaks.get(game.key, 0)
         if shown_streak(streak):
             score_text += f" \U0001F525{streak}"

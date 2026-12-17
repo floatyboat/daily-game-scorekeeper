@@ -217,18 +217,21 @@ def main():
         print(f'  fitting board ({full_style_games} games) renders unreduced, '
               f'separators intact')
 
-    # Past that the day is one where every tracked game got played, and the
-    # only thing it costs is the dividers -- the first and least-lossy rung.
-    # Every game and every player still renders, so this is the ladder working,
-    # not the board breaking; it is asserted so a future spec pushes the board
-    # no further down the ladder without this saying so.
+    # Past that the day is one where every tracked game got played. Every game
+    # and every player still renders, so this is the ladder working, not the
+    # board breaking; it is asserted so a future spec pushes the board no
+    # further down the ladder without this saying so. Up to 29 games it cost
+    # the dividers alone. From 33 the headings take most of the text, so it
+    # also costs the "/N" scales, the pings below the podium and the links.
+    every_game_rungs = ['separators=False', 'no_shows=False', 'totals=False',
+                        'mention_limit=3', 'urls=False']
     if n_specs > full_style_games:
         board, rungs, _ = build(n_specs, 3)
-        if rungs != ['separators=False']:
-            failures.append(f'all {n_specs} games x 3 players reduced past '
-                            f'separators: {rungs}')
+        if rungs != every_game_rungs:
+            failures.append(f'all {n_specs} games x 3 players took rungs {rungs}, '
+                            f'not {every_game_rungs}')
         elif args.report:
-            print(f'  all {n_specs} games x 3 players costs separators only')
+            print(f'  all {n_specs} games x 3 players costs {", ".join(every_game_rungs)}')
 
     # The placement scale ranks a player who skipped a game below everyone in
     # it, and on a closed board says so. Asserted here because it is the one
