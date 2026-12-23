@@ -441,6 +441,15 @@ gets where the game already stands written in as an explicit choice, so nothing 
 until the flip deploys — and then the flip reaches only servers on the defaults. A later
 save keeps the held value, since a save records only the choices it changes.
 
+## Year-end Wrapped
+
+`tools/wrapped/` turns the archive into a recap of the year for every regular player: a
+deck of PNG cards covering their year, their rivals and their best games, reviewed in the
+test channel and then sent to each player by DM. Its
+[README](tools/wrapped/README.md) walks through the yearly run. Everything it pulls and
+draws stays in the git-ignored `reports/`, and like the other tools it previews until told
+to post or send.
+
 ---
 
 # Repository layout
