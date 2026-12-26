@@ -430,8 +430,8 @@ def describe_interaction(body):
     path, or a component's or modal's custom_id (`sticky_play`,
     `setup_form:rotation`) -- and `args` its leaf options as `k=v` pairs, or a
     select's chosen values. Modal fields are left out: a /suggest paste is
-    long, and it already lands in the dev channel whole, and a /setup form logs
-    what it changed itself (handle_setup_submit).
+    long, and it already lands in the dev channel whole, and /setup logs what
+    it changed itself (save_settings).
     """
     data = body.get('data') or {}
     kind = INTERACTION_KINDS.get(body.get('type'), f"type{body.get('type')}")
@@ -849,14 +849,32 @@ def games_reply(cfg, page=1, status=(), game=None):
                                 'components': setup_panel.games_page(cfg, bundle, page, status)}}
 
 
+def command_channel(body):
+    """The id of the channel a command was run in, or None where the bot can't
+    be pointed at it: a thread, a forum post, a voice channel's chat."""
+    channel = body.get('channel') or {}
+    return channel['id'] if channel.get('type') in TEXT_CHANNEL_TYPES else None
+
+
 def handle_setup(body, guild_id):
     """`/setup`: the panel -- or, for a server with no board channel yet, the
-    Basics form itself. Until that one field is set nothing a server
-    configures can post, so it is the step that can't be left for later."""
+    Basics form, open on the channel the command was run in.
+
+    That channel is saved as the board channel before the form opens. Nothing
+    posts until a server has one, and the sticky, the commentary and the
+    results counted all follow it, so running `/setup` where the scoreboard
+    belongs puts a server live by itself, whatever becomes of the form. One
+    the bot can't use yet isn't saved, but the form opens on it all the same:
+    submitting that answers with the permissions to grant there.
+    """
     cfg = guild_cfg(guild_id, strict=True)
-    if not cfg[store.BOARD_CHANNEL]:
-        return setup_panel.form(setup_panel.BASICS, cfg)
-    return setup_reply(cfg)
+    if cfg[store.BOARD_CHANNEL]:
+        return setup_reply(cfg)
+    here = command_channel(body)
+    if here:
+        updates, problems = checked_channels({store.BOARD_CHANNEL: here}, guild_id, cfg)
+        save_settings(guild_id, cfg, setup_panel.BASICS, updates, problems)
+    return setup_panel.form(setup_panel.BASICS, {**cfg, store.BOARD_CHANNEL: here})
 
 
 def handle_setup_component(body, guild_id):
@@ -901,7 +919,7 @@ def modal_values(body):
 def checked_channels(updates, guild_id, cfg):
     """`updates` minus any channel the bot can't use, and the reason for each.
 
-    Only a channel the form adds is checked: one already stored passed when it
+    Only a channel being added is checked: one already stored passed when it
     was picked. The bot's standing in the guild is read once for all of them,
     which keeps a save that adds several inside Discord's 3-second answer. A
     refused channel leaves its field as stored, or for the extra scores
@@ -959,6 +977,22 @@ def retire_sticky(cfg, saved):
     return remove_sticky(was)
 
 
+def save_settings(guild_id, cfg, section, updates, problems):
+    """Store what /setup was given, and log it with what was refused: the
+    per-click line carries no settings, so this one is what "who set this?"
+    gets answered from. Returns the config as saved.
+
+    That is the write applied to the config already held rather than a re-read:
+    get_item is eventually consistent, so a read this soon after the write
+    could miss it and show the admin the settings they just changed.
+    """
+    if updates:
+        store.update_config(guild_id, updates)
+    print(json.dumps({'event': 'setup_saved', 'guild': guild_id, 'section': section,
+                      'changed': updates, 'problems': problems}))
+    return {**cfg, **updates}
+
+
 def handle_setup_submit(body, guild_id):
     """A submitted form: save what changed, then answer with what it was
     opened from, redrawn in place -- a game page for a game's own form or one
@@ -970,29 +1004,24 @@ def handle_setup_submit(body, guild_id):
     if key is None and spec is None:
         return _ephemeral('That form is out of date. Run `/setup` again.')
     cfg = guild_cfg(guild_id, strict=True)
+    first_run = not body.get('message')   # opened by /setup itself, not from a panel
     if spec is not None:
         updates, problems = setup_panel.read_game_form(spec, modal_values(body), cfg), []
     else:
-        updates, problems = setup_panel.read_form(key, modal_values(body), cfg)
+        # The first form opens on a channel /setup has only just saved. Read
+        # as though that were still to pick, it counts as part of what the form
+        # set: submitted as it was shown, it saved, rather than changed nothing.
+        before = {**cfg, store.BOARD_CHANNEL: None} if first_run else cfg
+        updates, problems = setup_panel.read_form(key, modal_values(body), before)
         updates, refused = checked_channels(updates, guild_id, cfg)
         problems += refused
-    if updates:
-        store.update_config(guild_id, updates)
-    # The per-click line logs no form fields, so what a form changed is logged
-    # here: it is what "who set this?" gets answered from.
-    print(json.dumps({'event': 'setup_saved', 'guild': guild_id,
-                      'section': key or f'game:{spec.key}',
-                      'changed': updates, 'problems': problems}))
-    # The write applied to the config already held rather than re-read:
-    # get_item is eventually consistent, so a read this soon after the write
-    # could miss it and show the admin the settings they just changed.
-    saved = {**cfg, **updates}
+    saved = save_settings(guild_id, cfg, key or f'game:{spec.key}', updates, problems)
     status = setup_panel.status_lines(cfg, updates, problems) + retire_sticky(cfg, saved)
     if spec is not None:
         return games_reply(saved, status=status, game=spec.key)
     if key in setup_panel.GAME_FORM_KEYS:
         return games_reply(saved, status=status)
-    return setup_reply(saved, status, update=bool(body.get('message')))
+    return setup_reply(saved, status, update=not first_run)
 
 
 # --- /suggest (a game we don't track yet -> the dev channel) -------------------

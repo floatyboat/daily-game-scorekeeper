@@ -144,7 +144,7 @@ few enough values is a menu, anything else a text box.
 
 | Field | `/setup` section | Default | Meaning |
 |---|---|---|---|
-| `board_channel_id` | Basics | unset | Channel the daily scoreboard and "Today's games" post to, and the one channel a server has to pick; results posted there count — see The channels below |
+| `board_channel_id` | Basics | unset | Channel the daily scoreboard and "Today's games" post to, and the one channel a server has to have; the one its first `/setup` is run in, until it picks another. Results posted there count — see The channels below |
 | `extra_input_channel_ids` | Basics | `[]` | Up to `MAX_EXTRA_INPUTS` (5) more channels results are read from and reacted to; the bot posts nothing there but replies to results |
 | `timezone` | Basics | `UTC` | IANA name |
 | `daily_enabled` | Basics | `true` | Whether the daily board posts |
@@ -192,9 +192,9 @@ few enough values is a menu, anything else a text box.
 A guild with no stored item resolves to these defaults with no board channel, which
 posts nothing anywhere.
 
-**The channels.** The board channel is on the Basics form and is the one field there a
-server has to fill in: a server without one is handed that form by `/setup` itself, since
-nothing else it could set would post anywhere. The sticky follows the board channel until
+**The channels.** The board channel is the one setting a server has to have, since nothing
+posts anywhere without it: a server's first `/setup` saves the channel it was run in, and
+opens the Basics form on it (see Commands). The sticky follows the board channel until
 the Sticky form gives it one of its own (`store.sticky_channel`), so one channel for
 everything stays the default path and a second channel the override; the commentary and
 the board-refused note go wherever the sticky does. Results are read from every channel
@@ -215,10 +215,10 @@ counts wherever it was posted. A channel Discord refuses or no longer has (403, 
 is left out of the read rather than failing it: a scores channel an admin has since
 locked or deleted costs only its own results.
 
-A channel a form adds is checked before it is saved (`resolve_channel`) against what the
-bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages and Read Message
-History, in every one of them, since each is read and posted in — the board, the sticky
-and the commentary, or the replies to results posted there. What
+A channel is checked before it is saved (`resolve_channel`), a first `/setup`'s included,
+against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages
+and Read Message History, in every one of them, since each is read and posted in — the
+board, the sticky and the commentary, or the replies to results posted there. What
 the bot holds is worked out the way Discord does, from the guild's roles, the bot's, and
 the channel's overwrites (`scoreboard.missing_permissions`), and a channel short of
 anything is refused with the permissions to grant, rather than going dark later. The
@@ -1017,9 +1017,16 @@ retroactively.
     or a pair at a time across every game (the forms in `setup_panel.GAME_FORMS`).
     `check_limits()` holds every form, game page and the panel inside Discord's caps,
     and `register_commands.py` refuses to register while one is over.
-  - **First run.** A server with no board channel gets the Basics form straight from
-    `/setup` instead of the panel, so the step that makes the bot post can't be skipped;
-    submitting it answers with the panel as a new reply.
+  - **First run.** In a server with no board channel, `/setup` saves the channel it was
+    run in as the board channel, checked like any other, and answers with the Basics form
+    open on it instead of the panel. Saving comes first, so the command alone puts a server
+    live and a form closed unsubmitted leaves it live on the defaults. Submitting it answers
+    with the panel as a new reply, and picking another channel moves everything there, a
+    sticky already posted included. A channel the bot can't use isn't saved, but the form
+    still opens on it, so submitting it names the permissions to grant. A thread, a forum
+    post or a voice channel's chat can't hold the board, so from there the form opens with
+    no channel picked. Once a server has a board channel, where `/setup` is run changes
+    nothing.
   - **Saving.** A submitted form writes only the fields that differ from what it showed,
     so a setting a server never chose keeps following its default (`post_hour` included:
     the form shows the day start while it is unset). A value that can't be saved — an
@@ -1079,11 +1086,11 @@ retroactively.
   line per click, written by the invocation that ACKs it: the self-invoked second phase of
   a deferred reply is the same click, and the keep-warm ping returns before it. Modal
   fields stay out of it; a submitted `/setup` form adds a second line saying what it
-  changed and what it refused, `{"event": "setup_saved", "guild", "section", "changed":
-  {field: value}, "problems": [...]}`, which is what "who set this, and when" is answered
-  from (match it to its click by timestamp). JSON rather than prose because Logs Insights
-  discovers a JSON line's keys as fields, so on `/aws/lambda/daily-game-play` a query
-  needs no parse step:
+  changed and what it refused, as a first `/setup` does for the channel it was run in,
+  `{"event": "setup_saved", "guild", "section", "changed": {field: value}, "problems":
+  [...]}`, which is what "who set this, and when" is answered from (match it to its click
+  by timestamp). JSON rather than prose because Logs Insights discovers a JSON line's keys
+  as fields, so on `/aws/lambda/daily-game-play` a query needs no parse step:
 
   ```
   filter event = "interaction"
@@ -1152,7 +1159,9 @@ retroactively.
   pass, on the parse it already makes, again in their own try/except so a commentary
   failure never costs the channel its sticky. See Commentary.
 - Onboarding is automatic: `/setup` writes the config item and the next tick picks the guild
-  up, with no deploy or schedule change.
+  up, with no deploy or schedule change. Every tick reads the configs afresh
+  (`store.all_configs`), so a save also reaches the sticky on its next pass, before a pass on
+  the old settings can put the sticky back in a channel it was just moved out of.
 - **Test mode is event-driven.** `{'test': true}` on the daily posts every guild's board to
   the test channel (`test_channel_id` in the event overrides the `TEST_CHANNEL_ID` env;
   `guild_id` filters); on the sticky it runs the test channel under a default config, with

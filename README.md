@@ -1,7 +1,7 @@
 ### ➕ [Add the bot to your Discord server](https://discord.com/oauth2/authorize?client_id=1425892168471548006&scope=bot+applications.commands&permissions=2251799813762112)
 
-Then run `/setup` in the server and pick the channel for the daily board, where people
-post their results too — that's the whole setup.
+Then run `/setup` in the channel you want the daily board in, where people post their
+results too — that's the whole setup.
 
 ---
 
@@ -117,11 +117,14 @@ The bot has to be running somewhere before its slash commands do anything — se
 
 ## 2. Run `/setup`
 
-Run **`/setup`** in the server. The first time, it opens one short form:
+Run **`/setup`** in the channel you want the scoreboard in. The first time, that alone
+puts the bot live there: the board, the sticky and the posts between boards all go to that
+channel, and results pasted in it count. It also opens one short form, with the channel
+already picked, for anything you'd rather change:
 
 - **Board channel** — where the daily scoreboard posts, and where people paste their
-  results. The sticky lives here too, unless you give it a channel of its own under
-  **Sticky**. The only field you have to fill in.
+  results: the channel you ran `/setup` in, unless you pick another. The sticky lives here
+  too, unless you give it a channel of its own under **Sticky**.
 - **More scores channels** — up to five more channels people post results in. Results
   there count and get reactions, and the welcome and streak replies to them land there
   too; nothing else posts there.
@@ -130,21 +133,23 @@ Run **`/setup`** in the server. The first time, it opens one short form:
   and reactions, each ticked on or off.
 - **Scoring** — which points scale the board uses.
 
-Submit it and the bot is live, and the reply is the panel below, where every other
-setting is one click away. Every channel is checked before it's saved: the bot has to be
-able to see, read and post in every one of them. When it can't, the reply names the permission to give its role
-there (a private channel needs the bot's role added to it). If a board channel stops
-letting the bot post later on, the bot says so once in the sticky's channel (when that's
-another channel), naming the permission it's missing, and again only if the channel
-breaks again after it's been fixed.
+Submit it and the reply is the panel below, where every other setting is one click away;
+close it and the defaults stand. Every channel is checked before it's saved, the one you
+run `/setup` in included: the bot has to be able to see, read and post in every one of
+them. When it can't, the reply to the form names the permission to give its role there (a
+private channel needs the bot's role added to it). If a board channel stops letting the
+bot post later on, the bot says so once in the sticky's channel (when that's another
+channel), naming the permission it's missing, and again only if the channel breaks again
+after it's been fixed.
 
 ## 3. Tune it (optional)
 
-Once there's a board channel, `/setup` shows the whole configuration instead, a section
-at a time, each with an **Edit** button that opens that section's form already filled in
-with what the server has now. Submitting a form saves only what you changed and redraws
-the summary. A value that can't be saved (an unknown timezone, a channel the bot can't
-see) is named at the top, and the rest of the form saves anyway.
+Once there's a board channel, `/setup` shows the whole configuration instead, whichever
+channel you run it in: a section at a time, each with an **Edit** button that opens that
+section's form already filled in with what the server has now. Submitting a form saves
+only what you changed and redraws the summary. A value that can't be saved (an unknown
+timezone, a channel the bot can't see) is named at the top, and the rest of the form saves
+anyway.
 
 Discord fits at most five fields in a form, so the settings come in sections rather than
 one long form. Defaults in parentheses.

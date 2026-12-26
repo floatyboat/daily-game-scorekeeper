@@ -3,9 +3,10 @@
 `/setup` answers with a panel listing the server's whole configuration, a
 section per group of settings, each with an Edit button that opens that
 section's form filled in with what is stored. Submitting the form saves it and
-redraws the panel in place. A server with no board channel yet skips the panel
-and is handed the Basics form directly, since nothing else it could set would
-post anywhere until that is filled in.
+redraws the panel in place. A server with no board channel yet skips the panel:
+`/setup` saves the channel it was run in as the board channel, since nothing
+else a server could set posts anywhere without one, and opens the Basics form
+on it.
 
 Games is the one section with pages instead of a form: every game, most-played
 first, each with a Settings button opening that game's own form (counted, the

@@ -231,8 +231,9 @@ def _strings(value):
 
 CONFIG_FIELDS = [
     # Basics: where the bot posts and reads, its clock, which features run,
-    # and the points scale. A server with no board channel is handed this
-    # form by /setup itself, since nothing else it could set would post.
+    # and the points scale. A server's first /setup saves the channel it was run
+    # in as the board channel and opens this form on it, since nothing else it
+    # could set would post without one.
     ConfigField(BOARD_CHANNEL, section='basics', label='Board channel',
                 describe='Where the daily board posts. Results posted here count too.'),
     # Read like the board channel and the sticky's, and reacted in, but posted
@@ -904,26 +905,16 @@ def get_config(guild_id):
     return effective_config(item) if item else None
 
 
-CONFIGS_TTL_SECONDS = 120
-_configs_cache = None   # (expires, [configs])
-
-
 def all_configs():
     """Effective configs for every set-up guild -- one small Query. This is
     the fan-out source for both scheduled lambdas.
 
-    Cached briefly: the sticky schedule calls this every minute for data that
-    changes only through /setup, so a short TTL removes most of the reads at
-    the cost of a /setup change taking up to CONFIGS_TTL_SECONDS to reach the
-    sticky. Callers treat the returned configs as read-only.
+    Read afresh on every tick, the sticky's every-minute one included: a pass
+    still holding the settings from before a /setup save would put the sticky
+    back in the channel the save just moved it out of, where nothing would ever
+    take it down again.
     """
-    global _configs_cache
-    if _configs_cache and _configs_cache[0] > time.monotonic():
-        return _configs_cache[1]
-    items = _query_all(KeyConditionExpression=Key('PK').eq(GUILDS_PK))
-    configs = [effective_config(it) for it in items]
-    _configs_cache = (time.monotonic() + CONFIGS_TTL_SECONDS, configs)
-    return configs
+    return [effective_config(it) for it in config_items()]
 
 
 def config_items():

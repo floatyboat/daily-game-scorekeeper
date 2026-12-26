@@ -73,10 +73,11 @@ COMMANDS = [
         'type': CHAT_INPUT,
     },
     {
-        # No options: the reply is the settings panel (setup_panel), or for a
-        # server that hasn't picked a scores channel yet, the form that does.
+        # No options: every setting is on the panel it opens (setup_panel). A
+        # server's first /setup also makes the channel it is run in the board
+        # channel, and this description is the only place to say so beforehand.
         'name': 'setup',
-        'description': 'Configure the daily game scoreboard for this server',
+        'description': 'Set up the daily game scoreboard in this channel, or change its settings',
         'type': CHAT_INPUT,
         'default_member_permissions': MANAGE_GUILD,
         'dm_permission': False,
