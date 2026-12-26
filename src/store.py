@@ -251,7 +251,7 @@ CONFIG_FIELDS = [
                 describe="Post and pin each day's results once it closes"),
     ConfigField('sticky_enabled', default=True, coerce=bool, section='basics',
                 label='Now Playing sticky',
-                describe="Play and Scores buttons kept at the bottom of its channel (under Sticky)"),
+                describe="Games and Scores buttons kept at the bottom of its channel (under Sticky)"),
     ConfigField('rotation_enabled', default=True, coerce=bool, section='basics',
                 label='Daily rotation',
                 describe='Score a few of the games each day rather than all of them'),
@@ -314,7 +314,13 @@ CONFIG_FIELDS = [
                          'under Basics'),
     ConfigField(STRIP_PREVIEWS, default={}, coerce=_overrides, section='games_reactions',
                 label='Strip link previews', per_game=lambda spec: True,
-                describe='Remove the preview card from each result as it is counted'),
+                describe='Remove the preview card from results as they are counted'),
+    # The exception to it, one switch for every game: a day's first card shows
+    # what the game is, and the ones after it only repeat it.
+    ConfigField('keep_first_preview', default=False, coerce=bool, section='games_reactions',
+                label="Keep the day's first preview",
+                describe="Leave the card on each game's first result of the day, and strip "
+                         'the rest'),
 
     ConfigField('hours_after_midnight', default=0, coerce=int, section='schedule',
                 label='Day starts at', unit='clock', minimum=0, maximum=23,
@@ -392,7 +398,7 @@ CONFIG_FIELDS = [
     ConfigField('sticky_games', default=0, coerce=int, section='sticky',
                 label='Game buttons on the sticky', unit='button', minimum=0,
                 maximum=MAX_BUTTONS_PER_ROW,
-                describe="Today's top games as Play buttons; /play lists the rest"),
+                describe="Today's top games, a button each; the Games button lists the rest"),
     # Whoever took the crown on the last board, and how many boards running,
     # under the sticky's counts (display_crown). On by default like the rest of
     # what the sticky shows; it needs a board to crown anyone, so pausing the

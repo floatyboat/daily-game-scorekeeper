@@ -20,7 +20,7 @@ from scoreboard import (
     reference_date, parse_results, build_avatar_pool, build_name_map, safe_guild_id,
     gather_streaks, gather_player_stats, is_sticky_message, bot_standing,
     missing_permissions, listing, permission_list,
-    PLAY_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
+    GAMES_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
     TEXT_CHANNEL_TYPES, PERM_ADMINISTRATOR, PERM_MANAGE_GUILD, CHANNEL_NEEDS,
     MAX_BUTTONS_PER_ROW, MAX_PLAY_GAMES, MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL,
     FLAG_IS_COMPONENTS_V2,
@@ -59,7 +59,7 @@ def guild_cfg(guild_id, strict=False):
     """Effective config for the interaction's guild; defaults when the guild
     never ran /setup (a legitimate state -- the summary then says so).
 
-    Live views (Play, Scores, the sticky buttons) also fall back to defaults
+    Live views (/play, /stats, the sticky buttons) also fall back to defaults
     when the store itself is unreachable: they must render either way, they
     just use stock settings. The admin surfaces pass strict=True instead --
     showing an admin a plausible-looking default config when the read failed
@@ -82,7 +82,7 @@ def fetch_today_results(channel_id, cfg):
     """Read today's messages in each scores channel (scoreboard.fetch_day) and
     parse today's game results.
 
-    Shared by the Scores and Play buttons and /stats, so all three reflect the
+    Shared by the Games and Scores buttons and /stats, so all three reflect the
     same live view of the server's day: every scores channel, wherever the view
     was opened. A server that has never picked a channel reads the one the
     view was opened in, channel_id. The read is a page a channel on most
@@ -358,7 +358,7 @@ def handle_help(body):
 
 def welcome_if_new(guild_id, user_id, application_id, token):
     """The explainer as a second ephemeral message under a player's FIRST live
-    view (Play, Scores, /stats), sent from phase two of the deferred reply on
+    view (Games, Scores, /stats), sent from phase two of the deferred reply on
     the same interaction token. PROFILE.welcomed_at records that it went out;
     the check is one GetItem per click. True when the follow-up was sent.
 
@@ -398,7 +398,7 @@ def interaction_user_id(body):
 
 def _wants_all(body):
     """True when the caller asked for the whole roster in one list -- the games
-    on the sticky included -- rather than the everything-else list Play gives.
+    on the sticky included -- rather than the everything-else list Games gives.
     That is `/play all:true`, the only way in now that the sticky's More button
     is gone.
     """
@@ -472,7 +472,7 @@ def unplayed_games(channel_id, cfg, user_id=None, guild_id=None):
     results and streak bundle backing them, plus the keys the sticky is
     showing as buttons right now.
 
-    Shared by the Play and Random buttons so both work off the same live view
+    Shared by the Games and Random buttons so both work off the same live view
     of the channel. When user_id is known, games that user has already logged
     today are dropped, making the result personal to whoever pressed; with no
     user_id (an unidentifiable presser) every game is returned. results and
@@ -525,7 +525,7 @@ def build_play_response(channel_id, user_id=None, guild_id=None, cfg=None, show_
     """Build an ephemeral message with link buttons for the games on /play.
 
     When user_id is known, only games that user hasn't logged today are shown,
-    so the Play list is personal to whoever pressed the button. Play is the
+    so the list is personal to whoever pressed the button. It is the
     COMPLEMENT of the sticky's game row -- every game on /play except the ones
     already sitting there as buttons -- so the two surfaces divide the roster
     instead of repeating it, and a guild with the row off (sticky_games 0, the
@@ -552,7 +552,7 @@ def build_play_response(channel_id, user_id=None, guild_id=None, cfg=None, show_
     sticky_left = False
     if restricted:
         # The complement: those games are already buttons on the sticky, so a
-        # Play list carrying them would be the sticky with extra taps.
+        # list carrying them would be the sticky with extra taps.
         sticky_left = any(g.key in on_sticky for g in games)
         games = [g for g in games if g.key not in on_sticky]
 
@@ -1228,7 +1228,7 @@ def lambda_handler(event, context):
     # MESSAGE_COMPONENT (type 3) — sticky buttons + the /setup panel's Edit buttons
     if body.get('type') == 3:
         custom_id = body.get('data', {}).get('custom_id', '')
-        if custom_id == PLAY_BUTTON_CUSTOM_ID:
+        if custom_id == GAMES_BUTTON_CUSTOM_ID:
             return _http(defer(ACTION_PLAY, body))
         if custom_id == SCORES_BUTTON_CUSTOM_ID:
             return _http(defer(ACTION_SCORES, body))

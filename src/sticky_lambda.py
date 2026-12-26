@@ -19,7 +19,7 @@ from scoreboard import (
     is_scoreboard_message,
     is_sticky_message, is_wordle_recap, build_avatar_pool, safe_guild_id,
     by_participation, gather_streaks, guild_aggs, player_aggs_loader, send_commentary,
-    PLAY_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
+    GAMES_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
     STICKY_HEADING,
 )
 import commentary
@@ -39,11 +39,11 @@ def build_sticky_components(yesterday_url=None, game_buttons=()):
     game_buttons are the games the sticky advertises (sticky_row_games) -- the
     day's rotation, or the most-played of the roster where none narrows it --
     and they sit ABOVE the action row, directly under the heading, because they
-    are what the sticky is for; Play and Scores are the chrome around them.
+    are what the sticky is for; Games and Scores are the chrome around them.
     Empty -- sticky_games is 0 (the default), or the guild has no games enabled
     -- just drops the row; Discord rejects an action row with no components.
 
-    There is no More button: these games plus the Play list behind them are the
+    There is no More button: these games plus the list behind Games are the
     whole roster, so a second list button could only re-list what is on screen.
     There is no How it works button either: the explainer reaches a newcomer on
     its own, as the follow-up under their first live view, so the sticky spends
@@ -52,7 +52,7 @@ def build_sticky_components(yesterday_url=None, game_buttons=()):
     a client holds a stale row for a minute at most.
     """
     buttons = [
-        {'type': 2, 'style': 1, 'label': 'Play', 'custom_id': PLAY_BUTTON_CUSTOM_ID},
+        {'type': 2, 'style': 1, 'label': 'Games', 'custom_id': GAMES_BUTTON_CUSTOM_ID},
         {'type': 2, 'style': 2, 'label': 'Scores', 'custom_id': SCORES_BUTTON_CUSTOM_ID},
     ]
     if yesterday_url:
@@ -93,12 +93,10 @@ def suppress_embeds(message):
     """Strip URL previews on a matched game-score message, in whichever scores
     channel it was posted.
 
-    Per game, via the server's Strip link previews setting
-    (store.STRIP_PREVIEWS) -- run_guild owns that gate and this stays the
-    mechanism. No-op when the message has no embeds or
-    already has the flag set. Requires MANAGE_MESSAGES for messages the bot
-    didn't author; failures are swallowed so a missing perm or since-deleted
-    message doesn't kill the run.
+    Which results to strip is strip_previews' call; this is the mechanism.
+    No-op when the message has no embeds or already has the flag set. Requires
+    MANAGE_MESSAGES for messages the bot didn't author; failures are swallowed
+    so a missing perm or since-deleted message doesn't kill the run.
     """
     if not message.get('embeds'):
         return False
@@ -108,6 +106,22 @@ def suppress_embeds(message):
     url = f'{DISCORD_API_BASE}/channels/{message["channel_id"]}/messages/{message["id"]}'
     r = _session.patch(url, json={'flags': flags | FLAG_SUPPRESS_EMBEDS})
     return r.ok
+
+
+def strip_previews(shares, games, keep_first):
+    """Strip the link previews off the day's results in `games`, the ones the
+    server has Strip link previews on for. Returns how many went.
+
+    shares is every (msg, game_key) the pass matched, newest first as fetched.
+    With keep_first (the server's Keep the day's first preview), each game's
+    earliest result, in whichever scores channel, is left as it was posted.
+    That is the earliest of them all, not of those still showing a preview, so
+    stripping the rest never makes a later one the first.
+    """
+    # Newest first, so the last id a game is given is its earliest result's.
+    kept = {game_key: msg['id'] for msg, game_key in shares} if keep_first else {}
+    return sum(suppress_embeds(msg) for msg, game_key in shares
+               if game_key in games and msg['id'] != kept.get(game_key))
 
 
 # Reactions only go on results this fresh. Longer than PROBE_MAX_AGE on
@@ -462,20 +476,20 @@ def run_guild(cfg, force=False):
 
     results = defaultdict(dict)
     posts = []      # (msg, game_key, uid, score) per entry, for reactions and commentary
-    suppressed = 0
+    shares = []     # (msg, game_key) per message, for link stripping
     for msg in messages:
         entries = match_message(msg, games, checker, avatar_hashes=avatar_pool)
         if not entries:
             continue
         # One game per message: a Wordle app grid lists several players, but
         # every one of them is a Wordle result.
-        if entries[0][0] in strip and suppress_embeds(msg):
-            suppressed += 1
+        shares.append((msg, entries[0][0]))
         for game_key, score, metadata, uid_override in entries:
             user_id = uid_override or msg.get('interaction_metadata', {}).get('user', {}).get('id') or msg['author']['id']
             results[game_key][user_id] = score
             puzzle_numbers.update(metadata)
             posts.append((msg, game_key, user_id, score))
+    suppressed = strip_previews(shares, strip, cfg['keep_first_preview'])
 
     # Server-wide streak flair, bare fire+number at the end of the content
     # line -- kept alive today (live +1) or still extendable from yesterday.
@@ -485,7 +499,7 @@ def run_guild(cfg, force=False):
     server_streak = (streaks or {}).get('server', 0)
 
     # What the sticky advertises: the games that actually score today and are
-    # on /play, in the app-wide order, with the same labels Play uses.
+    # on /play, in the app-wide order, with the same labels /play uses.
     rot = set(rotation) if rotation is not None else None
     play = set(store.games_with(cfg, store.PLAY))
     playable = [g for g in games if g.key in play and (rot is None or g.key in rot)]
@@ -493,8 +507,8 @@ def run_guild(cfg, force=False):
     # The game row: today's games as buttons, playable without opening
     # anything. sticky_games is 0 by default, and then the ordering pass never
     # runs -- a guild that doesn't want the row pays nothing to rank games for
-    # it. Whatever lands here is exactly what the Play list leaves out
-    # (sticky_row_games is the shared definition), so the sticky and Play
+    # it. Whatever lands here is exactly what the /play list leaves out
+    # (sticky_row_games is the shared definition), so the sticky and /play
     # partition the roster between them instead of repeating it.
     game_buttons = top_game_buttons(playable, results, streaks, cfg['sticky_games'])
 

@@ -12,7 +12,7 @@ all per-server configuration lives in the table.
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
 | `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), and posts the commentary kinds that react to a result as it lands (see Commentary) |
-| `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/help`, `/setup`, `/suggest`, sticky Play/Scores/How-it-works buttons; live ephemeral views, plus the one-time welcome under a player's first one |
+| `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
 Shared modules: `game_parser.py` (game specs, parsing, scoring, render), `scoreboard.py`
 (Discord fetch/format helpers), `store.py` (all DynamoDB I/O and the config schema), and
@@ -63,6 +63,7 @@ GUILDS                      GUILD#<guild_id>   per-server config: board_channel_
                                                game_reactions,
                                                game_strip_previews (the per-game
                                                settings, each a map key->bool),
+                                               keep_first_preview,
                                                last_finalized_day, last_posted_day,
                                                missing_since (set while the bot is
                                                not in the guild),
@@ -110,7 +111,7 @@ SUGGESTIONS                 <gid>#<uid>#<name> one forwarded /suggest: guild_id,
 
 Access patterns → reads:
 
-- **Play/Scores ordering**: one `Query PK=GUILD#<gid>, SK begins_with AGG#` returns every
+- **`/play` and Scores ordering**: one `Query PK=GUILD#<gid>, SK begins_with AGG#` returns every
   game's streaks, all-time player set, and 30-day count in a single call.
 - **Rollups / rebuild**: a month is ≤31 `DAY#` items, one range Query; pivoted in memory
   for every player at once.
@@ -158,6 +159,7 @@ few enough values is a menu, anything else a text box.
 | `rotation_fixed` | Games | `{}` (none) | Games kept in every day's rotation ("Always in the rotation"), and so in it whatever `game_rotation` says — see Daily rotation |
 | `game_reactions` | Games | `{}` (every game on) | Games whose results get reactions, while `reactions_enabled` is on |
 | `game_strip_previews` | Games | `{}` (every game on) | Games whose results have their link previews stripped |
+| `keep_first_preview` | Games | `false` | Whether the first result of the day in each of those games keeps its preview; one switch for every game |
 | `hours_after_midnight` | Schedule | `0` | Hour the scoring day starts |
 | `post_hour` | Schedule | day start hour | Guild-local hour the board posts, repeating "Today's games" under it. The form shows the day start while it is unset, and a form saved without touching it leaves it unset |
 | `time_window_hours` | Schedule | `24` | Hours submissions stay open each day |
@@ -171,7 +173,7 @@ few enough values is a menu, anything else a text box.
 | `rotation_promote_players` | Rotation | `5` | Swap threshold to win a seat: an off-rotation game reaching it rotates in |
 | `rotation_announce` | Rotation | `true` | Whether "Today's games" is posted; `false` draws the rotation silently and changes nothing else |
 | `sticky_channel_id` | Sticky | unset (the board channel) | Channel the sticky lives in, and the commentary and the board-refused note with it; results posted there count |
-| `sticky_games` | Sticky | `0` | Today's games on `/play` as play buttons on the sticky (0–`MAX_BUTTONS_PER_ROW`, one row's worth); 0 skips the ranking pass entirely and hands Play the whole list |
+| `sticky_games` | Sticky | `0` | Today's games on `/play` as play buttons on the sticky (0–`MAX_BUTTONS_PER_ROW`, one row's worth); 0 skips the ranking pass entirely and hands `/play` the whole list |
 | `sticky_crown` | Sticky | `true` | Whether the sticky names the 🏆 champion: whoever took the 👑 on the last board, with how many boards in a row from two on (see Read paths and display) |
 | `delete_wordle_recap` | Sticky | `false` | Whether the sticky pass deletes the Wordle app's daily recap of yesterday's results |
 | `commentary_overrides` | Commentary | `{}` | Each message kind the guild has explicitly switched on or off, keyed by `Trigger.key`; a kind with no entry follows its default |
@@ -246,7 +248,8 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
     ones seated in every draw — see Daily rotation.
   - `game_play`: listed in `/play` and on the sticky's game row.
   - `game_reactions` (on): reacted to, while `reactions_enabled` is on.
-  - `game_strip_previews` (on): link previews stripped as the sticky pass counts a result.
+  - `game_strip_previews` (on): link previews stripped as the sticky pass counts a result,
+    all but each game's first of the day while `keep_first_preview` is on.
 
   `GameSpec.disabled` is the default of `game_play` and `game_rotation` only: a game that
   ships off is counted everywhere, but starts out of the rotation and off `/play`.
@@ -286,7 +289,7 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
   tiered on the day's community par instead.
 - Every path reads its setting through `store.game_on` / `store.games_with`
   (`counted_games`, `rotation_pool`, `fixed_games`), and `build_games(pn, keys)` builds
-  just the counted games: daily parse, aggregate updates, sticky counts, Play list, Scores,
+  just the counted games: daily parse, aggregate updates, sticky counts, `/play` list, Scores,
   scoreboard render.
 - **Parse order is per server.** Each parse tries a message against the guild's counted
   games most-played first (`scoreboard.by_participation`): the board's own order
@@ -314,7 +317,8 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
   over every game on the `setup_panel.Catalog` machinery the commentary kinds use: a save
   records each game whose state it switched and leaves every other stored entry as it
   was, so a choice a server made once — even one that matches today's default — survives
-  later saves, and a game it never touched keeps following its coded default.
+  later saves, and a game it never touched keeps following its coded default. The last of
+  the three also carries the `keep_first_preview` checkbox.
 - Wordle results posted as **images** by the official Wordle Discord bot are parsed with no
   configuration at all. That bot is one application, so it carries the same ID in every
   server it joins: `game_parser.WORDLE_BOT_ID` is a **constant, not a setting** — there is
@@ -453,7 +457,7 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
   costs that day only its second announcement, never the one at the draw.
   Deliberately a plain message, not Components V2 — `is_scoreboard_message` keys on
   that flag, so a V2 follow-up would hijack the sticky's Yesterday link and the
-  posted-today dedup scan — and none of its buttons is the sticky Play button, so the
+  posted-today dedup scan — and none of its buttons is the sticky's Games button, so the
   sticky pass never matches it. Silent, embeds suppressed, never pinned, skipped
   entirely when unrestricted.
 - **Ordering.** The draw persists **first** — before the board on a tick carrying both,
@@ -475,12 +479,12 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
   advances only on a real run, so repeated test runs leave it untouched — over a day
   already drawn they announce that live set, and otherwise draw a throwaway one.
 - **Consumers.** The rotation picks the games the sticky's row draws from; bare `/play`
-  and the sticky's Play button are that row's **complement** — every game on `/play` *except*
+  and the sticky's Games button are that row's **complement** — every game on `/play` *except*
   the ones already on screen as buttons — so the two surfaces partition the roster instead
   of repeating it. `/play all:true` is the one list that carries both, scored games sorted
   above the rest; an exhausted complement points at it. With the row off (`sticky_games` 0)
-  there is nothing to subtract and Play lists everything, exactly as it did before
-  rotations existed — the rotation narrows what the sticky shows, never what Play offers.
+  there is nothing to subtract and `/play` lists everything, exactly as it did before
+  rotations existed — the rotation narrows what the sticky shows, never what `/play` offers.
   The Scores
   button renders exactly like the board, `rotation_off_mode` included. All of them see
   the new set from day start — including the pre-post-hour window that used to read
@@ -857,13 +861,13 @@ was great enough to earn one.
   `last_played_day == D-1` → increment, else reset to 1. Not played on D: archive into
   `best_streak` if higher, reset to 0.
 - **Active** (for display and sort) = `last_played_day >= yesterday`; otherwise renders as
-  0. Live views (sticky, Play, Scores) display `current_streak + 1` for games already
+  0. Live views (sticky, `/play`, Scores) display `current_streak + 1` for games already
   played today per the live parse, so a 12-day streak reads "🔥 13" the moment someone
   keeps it alive.
 - A game disabled for a while and re-enabled resumes from whatever `last_played_day`
   implies — normally a reset streak.
 - One display threshold governs every *server* streak surface (the board's server line and
-  game suffixes, Play suffixes, sticky flair, break callouts): the `MINIMUM_STREAK` env var,
+  game suffixes, `/play` suffixes, sticky flair, break callouts): the `MINIMUM_STREAK` env var,
   default 3. Shorter streaks still accrue but neither render nor sort: `game_sort_key`
   spends the same `shown_streak()` threshold the labels do, so a streak nothing on screen
   shows can't move a game in the order either. `/stats` is deliberately outside it — see
@@ -911,12 +915,12 @@ retroactively.
   desc → title. The 30-day
   tier keeps the tail current: all-time sets only grow, so without it a game the server has
   drifted away from outranks a newer one forever. Used everywhere games are
-  listed — Play buttons, the sticky's game row, and scoreboard
+  listed — `/play`'s buttons, the sticky's game row, and scoreboard
   sections — so the app presents one consistent order. One helper (`game_link_button`)
   renders every game link button: emoji, title, and a streak suffix — `🔗 Connections 🔥14`.
   Today's live count orders the list but is not in the label. `sticky_row_games` sits on
   the same ordering and is the single definition of *what the sticky is showing*: the
-  sticky renders it and the Play list subtracts it, so the two can never drift into
+  sticky renders it and the `/play` list subtracts it, so the two can never drift into
   showing one game twice or dropping one between them.
 - **The board shows the server's streaks; `/stats` shows yours.** That split is the whole
   display rule, and it is why a `🔥` on the board always means "this server" and never
@@ -961,7 +965,7 @@ retroactively.
   them — one partition Query is now the whole cost of a board.
 - **Sticky**: up to two rows — today's games (`sticky_games` of them, in `sticky_row_games`
   order, drawn from the rotation where one governs the day) sitting *above* the action row
-  Play · Scores · Yesterday, because the games are what the sticky is for and the buttons
+  Games · Scores · Yesterday, because the games are what the sticky is for and the buttons
   are the chrome around them. Above both sits the content: the heading carrying the
   server-wide streak inline — `👾 Now Playing · 🔥17` — over the day's game and play counts.
   The streak rides on the heading rather than the counts because it is the server's, not
@@ -981,7 +985,7 @@ retroactively.
   `sticky_games` is capped at `MAX_BUTTONS_PER_ROW` — a sixth game wraps to a second row,
   which is the screenful the sticky is trying not to be — and the cap and the config bound
   are the same constant, declared in `store` next to `PIN_CAP`.
-  There is no More: Play is already everything the row isn't, so a second list button would
+  There is no More: Games is already everything the row isn't, so a second list button would
   only ever re-list what is on screen. There is no How it works either: the explainer
   already finds a newcomer as the follow-up under their first live view, so the sticky
   spends its width on the games rather than a door nobody needs twice. Neither custom ID is
@@ -991,7 +995,7 @@ retroactively.
   so a guild whose post hour is later than its day start loses the button for that morning
   window rather than pointing it at a day-older board. `sticky_games` is 0 by
   default, and at 0 the ranking pass is skipped rather than run and thrown away. The sticky
-  is identified by its own Play button, so extra rows never confuse the match; it reposts
+  is identified by its own Games button, so extra rows never confuse the match; it reposts
   when its content *or* any button changes, which covers the counts moving, the game row
   reshuffling as the day's plays land, and an admin resizing or removing it.
 
@@ -1060,7 +1064,7 @@ retroactively.
   they're switched on. The scoring line follows the same rule, saying "today's games"
   only where a rotation narrows them and plain "any game" otherwise. Answered inline;
   nothing in it reads a channel.
-- **First interaction.** The first time a player opens any live view (Play, Scores,
+- **First interaction.** The first time a player opens any live view (Games, Scores,
   `/stats`), phase two of the deferred reply sends the same explainer as a second
   ephemeral follow-up on the interaction token, after the view they asked for, and stamps
   `PROFILE.welcomed_at` (`store.mark_welcomed`). `/help` stamps it too, so nobody is
@@ -1110,7 +1114,10 @@ retroactively.
   embeds flagged away when its game has `game_strip_previews` on (every game, by default).
   It therefore needs Manage Messages, and does nothing in a guild with `sticky_enabled` off — that guild is skipped
   before anything is scanned. Turning it off stops future stripping; it never restores an
-  already-stripped preview.
+  already-stripped preview. With `keep_first_preview` on (off by default), each game's
+  earliest result of the day is left as it was posted (`strip_previews`): the earliest
+  across the scores channels, and of every result rather than of those still showing a
+  preview, so stripping the rest never makes a later one the first.
 - So does Wordle-recap cleanup: with `delete_wordle_recap` on (off by default), every
   fetched message matching `is_wordle_recap` — the Wordle app's once-a-day "here are
   yesterday's results" post, identified by its `summary_launch` button, never the

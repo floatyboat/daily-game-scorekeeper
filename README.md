@@ -19,7 +19,7 @@ By default, the app picks a rotation of games for the day for users to compete i
 |---|---|
 | **Daily scoreboard** | Posted and pinned to the board channel once a day at the server's chosen hour: every game, ranked scores, a points summary, and the server's streaks. |
 | **Today's games** | Posted at the server's day start while rotation is on (the default): the rotating subset of games that scores today, as play links. Lands right under the board when the board posts at that same hour. Servers that would rather not have a second daily message can switch just this post off. |
-| **Now Playing sticky** | One message kept at the bottom of its channel (the board channel, unless it has one of its own): how much the server has played today, the 🏆 champion (whoever took the 👑 on the last board, with how many in a row), today's games as play buttons, the server streak in its heading, and **Play**, **Scores** and **Yesterday** underneath. |
+| **Now Playing sticky** | One message kept at the bottom of its channel (the board channel, unless it has one of its own): how much the server has played today, the 🏆 champion (whoever took the 👑 on the last board, with how many in a row), today's games as play buttons, the server streak in its heading, and **Games**, **Scores** and **Yesterday** underneath. |
 | **Reactions** | Within a minute of a result being posted, in any of the server's scores channels, the bot reacts to it with how it went (💯 aced, 😎 great, 🙂 good, 😬 rough, 💩 poop) and where it placed in that game at that moment (🥇 🥈 🥉, 👍 below third, nothing for the first to post). Great, good and rough are set per game; switch reactions off for one game on its **Settings** under Games in `/setup`, or for every game under Basics. |
 | **`/play`** | A private list of games as buttons, linking straight to each puzzle, ordered by what the server is actually playing: every game the server has **On /play** *except* the ones already on the sticky, so the two don't repeat; **`/play all:true`** puts them all in one list. |
 | **`/stats`** | A private view of your own streaks — overall, then game by game. Every streak on the board belongs to the server; this is where yours are. |
@@ -172,7 +172,9 @@ one long form. Defaults in parentheses.
     switching it off doesn't restore previews already stripped. Needs **Manage Messages**.
 
   Three buttons under each page change one pair of those across every game at once:
-  **Counted & /play**, **Rotation**, and **Reactions & previews**.
+  **Counted & /play**, **Rotation**, and **Reactions & previews**. The last also has
+  **Keep the day's first preview** (off): each game's first result of the day, in any
+  scores channel, keeps its card, and only the ones after it are stripped.
 - **Schedule** — **Day starts at** (`00:00`) is when a scoring day rolls over, **Board
   posts at** (the day start) is the local hour the board posts, and **Results count for**
   (`24 hours`) is how long submissions stay open each day. Example: `America/New_York`,
@@ -199,7 +201,7 @@ one long form. Defaults in parentheses.
   (`5`), and random picks fill the rest. Splitting the two is how a server sets seats
   that are easy to win and hard to hold, or the reverse. `random` re-draws the whole set
   daily and consults neither threshold. The day's set is what the sticky puts up as
-  buttons, so `/play` and the sticky's Play button list everything else — `/play all:true`
+  buttons, so `/play` and the sticky's Games button list everything else — `/play all:true`
   puts both halves in one list. It is drawn and announced at the server's **day start**,
   so a server that posts its board later still gets today's games first thing; when the
   two hours match (the default) the announcement lands right under the board. Unticking
@@ -440,6 +442,15 @@ For each of the two settings, each server with any choice in it, and none for th
 gets where the game already stands written in as an explicit choice, so nothing changes
 until the flip deploys — and then the flip reaches only servers on the defaults. A later
 save keeps the held value, since a save records only the choices it changes.
+
+## Year-end Wrapped
+
+`tools/wrapped/` turns the archive into a recap of the year for every regular player: a
+deck of PNG cards covering their year, their rivals and their best games, reviewed in the
+test channel and then sent to each player by DM. Its
+[README](tools/wrapped/README.md) walks through the yearly run. Everything it pulls and
+draws stays in the git-ignored `reports/`, and like the other tools it previews until told
+to post or send.
 
 ---
 
