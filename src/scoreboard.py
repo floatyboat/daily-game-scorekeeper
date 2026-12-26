@@ -37,7 +37,9 @@ LOUDNESS = {SILENT: 0, NOTIFY: 1, PING: 2}
 # Defined here, in the module both lambdas already import, so the producer
 # (sticky_lambda) and the consumers (interaction_lambda) share one source of
 # truth instead of duplicating the literal strings and silently drifting apart.
-PLAY_BUTTON_CUSTOM_ID = 'sticky_play'
+# The Games button's ID is named for the /play list it opens, and stays put
+# whatever the label says: it is how a sticky already posted is recognised.
+GAMES_BUTTON_CUSTOM_ID = 'sticky_play'
 SCORES_BUTTON_CUSTOM_ID = 'sticky_scores'
 STICKY_HEADING = "\U0001F47E **Now Playing**"
 # The commentary's midday board and last call are Components V2 posts like the
@@ -306,7 +308,7 @@ def gather_streaks(guild_id, ref_date, results, games, minimum_players=1):
     store.display_streak() folds the "played on ref_date" flag in itself:
     a live view (aggregates through yesterday) and a just-finalized view
     (ref_date already folded) produce the same numbers, so every surface
-    (daily post, Scores, Play, sticky) shares this one path.
+    (daily post, Scores, /play, sticky) shares this one path.
 
     Bundle (plain ints/strings, JSON-safe):
       server        server-wide streak to show (points scored in ANY game that
@@ -720,7 +722,7 @@ def is_commentary_board(msg):
 def is_sticky_message(msg, bot_id=None):
     """True for one of the bot's own sticky posts.
 
-    Matched by the sticky's intrinsic Play button (custom_id), with the
+    Matched by the sticky's intrinsic Games button (custom_id), with the
     "Now Playing" heading as a fallback for a sticky somehow posted without its
     buttons. This is deliberately precise: a looser "any non-scoreboard bot
     message" test also matches the daily scoreboard and any unrelated bot post
@@ -739,7 +741,7 @@ def is_sticky_message(msg, bot_id=None):
         return False
     for row in (msg.get('components') or []):
         for c in row.get('components', []):
-            if c.get('custom_id') == PLAY_BUTTON_CUSTOM_ID:
+            if c.get('custom_id') == GAMES_BUTTON_CUSTOM_ID:
                 return True
     return (msg.get('content') or '').startswith(STICKY_HEADING)
 
@@ -756,7 +758,7 @@ def is_wordle_recap(msg):
     can have the sticky pass delete it (the delete_wordle_recap setting).
 
     Matched by the recap's own launch button, the same way is_sticky_message
-    keys on the sticky's Play button: precise across every wording variant,
+    keys on the sticky's Games button: precise across every wording variant,
     and it can never match the live-game message scores are parsed from,
     which carries a different custom_id.
     """

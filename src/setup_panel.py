@@ -204,10 +204,13 @@ def _summarize_games(cfg):
         reacting = _how_many(store.games_with(cfg, store.REACTIONS), counted)
         reactions = (f'reactions on for {reacting}' if cfg['reactions_enabled']
                      else 'reactions off under Basics')
-        stripped = _how_many(store.games_with(cfg, store.STRIP_PREVIEWS), counted)
+        stripping = store.games_with(cfg, store.STRIP_PREVIEWS)
+        previews = f'link previews stripped for {_how_many(stripping, counted)}'
+        if stripping and cfg['keep_first_preview']:
+            previews += ", after each game's first of the day"
         # Both happen on the sticky's pass, so without it they are settings only.
         idle = '' if cfg['sticky_enabled'] else ' (both wait for the sticky, off under Basics)'
-        lines.append(f'-# {_sentence(reactions)} · link previews stripped for {stripped}{idle}')
+        lines.append(f'-# {_sentence(reactions)} · {previews}{idle}')
     uncounted = [s for s in GAME_SPECS if s.key not in set(counted)]
     if uncounted:
         lines.append(f'-# Not counted: {_game_list(uncounted)}')
@@ -371,12 +374,13 @@ SECTIONS = (
     Section('commentary', 'Commentary', '\U0001F4AC', _summarize_commentary),
 )
 # The forms a game page opens to change a pair of per-game settings across every
-# game at once. The pages carry their buttons, so the panel doesn't list them.
+# game at once, the previews one with the switch over how they are stripped. The
+# pages carry their buttons, so the panel doesn't list them.
 GAME_FORMS = (
     Section('games_play', 'Counted & /play', '\U0001F3AE', None,
             form_title='Counted and on /play'),
     Section('games_rotation', 'Rotation', '\U0001F504', None, form_title='The rotation'),
-    Section('games_reactions', 'Reactions & previews', '\u2728', None,
+    Section('games_reactions', 'Reactions & previews', '\u2728', None, toggles='Link previews',
             form_title='Reactions and link previews'),
 )
 GAME_FORM_KEYS = frozenset(f.key for f in GAME_FORMS)
@@ -833,7 +837,7 @@ def read_form(key, values, cfg):
 
 # The settings that only act on the sticky's pass over each new result.
 _STICKY_PASS = ('delete_wordle_recap', 'reactions_enabled', store.REACTIONS,
-                store.STRIP_PREVIEWS)
+                store.STRIP_PREVIEWS, 'keep_first_preview')
 
 
 def _sticky_work(cfg):
@@ -870,6 +874,9 @@ def status_lines(cfg, updates, problems):
     if store.REACTIONS in updates and not after['reactions_enabled']:
         notes.append('Reactions are off under Basics, so no game gets them until they are '
                      'switched on there.')
+    if updates.get('keep_first_preview'):
+        notes.append("Previews already stripped don't come back, so games already posted "
+                     'today start tomorrow.')
     if (not after['sticky_enabled'] and updates.keys() & {'sticky_enabled', *_STICKY_PASS}
             and _sticky_work(after)):
         notes.append('Link stripping, the recap cleanup and reactions all happen on the '

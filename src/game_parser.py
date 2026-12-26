@@ -2518,7 +2518,7 @@ def _puzzle_label(puzzle, reference_date):
 
 
 # Minimum streak length to display, everywhere streaks appear: game title
-# suffixes, Play labels, sticky flair, personal markers, and break callouts.
+# suffixes, /play labels, sticky flair, personal markers, and break callouts.
 # Shorter streaks still accrue -- they just don't render, and what doesn't
 # render doesn't sort either (shown_streak).
 STREAK_MIN = int(os.getenv('MINIMUM_STREAK') or 3)
@@ -2540,7 +2540,7 @@ def shown_streak(n):
 
 
 def game_sort_key(game, results, streaks):
-    """The app-wide game ordering, shared by the scoreboard sections, the Play
+    """The app-wide game ordering, shared by the scoreboard sections, the /play
     list and the sticky's shortcut row: today's players desc -> active VISIBLE
     streak desc -> distinct players in the last 30 days desc -> all-time
     distinct players desc -> title.
@@ -2564,7 +2564,7 @@ def game_sort_key(game, results, streaks):
 
 def game_link_button(game, streak=0):
     """One game as a Discord link button, shared by every surface that lists
-    games: the Play/Random list and the sticky's shortcut row.
+    games: the /play list and the sticky's shortcut row.
 
     Label is emoji + title, plus a fire suffix while the game's server streak
     is alive. Today's player count sorts games (game_sort_key) but is
@@ -2582,7 +2582,7 @@ def sticky_row_games(games, results, streaks, limit):
     app-wide order, or none at all at limit 0 (the default -- and then the
     ordering pass never runs).
 
-    Defined here, next to the ordering it depends on, because the Play list is
+    Defined here, next to the ordering it depends on, because the /play list is
     the COMPLEMENT of this set: interaction_lambda has to name exactly the
     games sticky_lambda renders, and two copies of "the top N" would drift
     apart the first time game_sort_key changed.
@@ -2943,7 +2943,7 @@ def _render_scoreboard(results, reference_date, puzzle_numbers, title,
     if standings_only:
         return components
 
-    # Canonical app-wide ordering, same as the Play list
+    # Canonical app-wide ordering, same as the /play list
     games.sort(key=lambda g: game_sort_key(g, results, streaks))
 
     qualified = [g for g in games if g.key in results and results[g.key]
