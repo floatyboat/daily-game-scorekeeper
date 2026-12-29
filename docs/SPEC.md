@@ -13,7 +13,7 @@ deployment serves any number of servers; all per-server configuration lives in t
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); then the leaderboard channel's picture, once there is a new day for it (see The picture channels); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
 | `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), and keeps the live scores channel's picture on today so far, sticky or no sticky (see The picture channels) |
-| `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
+| `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/leaderboard`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
 Shared modules: `game_parser.py` (game specs, parsing, scoring, the board in words),
 `scoreboard.py` (Discord fetch/format helpers), `store.py` (all DynamoDB I/O and the
@@ -1034,7 +1034,7 @@ into a PNG by resvg, one small wheel and no browser.
 |---|---|---|
 | The scoreboard, or one game's results | `boards.py` | The posted board, the live scores channel, the Scores button |
 | Top scores | `boards.py`, `share_art.py` | The commentary, once a day |
-| The leaderboard | `leaderboard.py` | The leaderboard channel |
+| The leaderboard | `leaderboard.py` | The leaderboard channel, `/leaderboard` |
 | A player's card | `stats_card.py` | `/stats` |
 
 - **What they are drawn from.** `history.build_day` reads a day in the shape it is archived
@@ -1149,6 +1149,13 @@ into a PNG by resvg, one small wheel and no browser.
 - **`/stats`** — open to everyone, no permission gate: the invoker's own card, as an
   ephemeral reply. Deferred like the other live views, since it reads the scores channels
   for today's results. See Pictures.
+- **`/leaderboard`** — open to everyone, no permission gate: the picture the leaderboard
+  channel keeps, as an ephemeral reply, whether or not the server has picked a channel. One
+  function draws both (`server_day.server_leaderboard`), so both run through the last day on
+  record, and today's results are on neither until its board posts. Like a card it can't be
+  told in words, so the reply is a line of text where there is no point to show from the
+  last 30 days, or no way to send the picture. The server's streak in it is read past the
+  five-minute cache of aggregates, which can still hold the one from before the last board.
 - **`/suggest`** — open to everyone, no permission gate: a modal (Discord's only multi-line
   input) taking a game name, an optional link, and a pasted result, posted to the
   `DEV_CHANNEL_ID` channel as a candidate `GAME_SPECS` entry. The paste goes in a code
@@ -1167,16 +1174,16 @@ into a PNG by resvg, one small wheel and no browser.
   worth under the server's `scoring`, the rotation, the day's clock, streaks, reactions
   where they're on, and the command list — so it never describes a setting the server
   doesn't have: the sticky, the board and the Today's games post are named only where
-  they're switched on. The scoring line follows the same rule, saying "today's games"
-  only where a rotation narrows them and plain "any game" otherwise. Answered inline;
-  nothing in it reads a channel.
+  they're switched on, and `/leaderboard` only where a board gives out points. The scoring
+  line follows the same rule, saying "today's games" only where a rotation narrows them
+  and plain "any game" otherwise. Answered inline; nothing in it reads a channel.
 - **First interaction.** The first time a player opens any live view (Games, Scores,
-  `/stats`), phase two of the deferred reply sends the same explainer as a second
-  ephemeral follow-up on the interaction token, after the view they asked for, and stamps
-  `PROFILE.welcomed_at` (`store.mark_welcomed`). `/help` stamps it too, so nobody is
-  welcomed twice. The check is one GetItem per deferred click. The inline
-  fallback path (no self-invoke) skips it, and any store or Discord failure costs a repeat
-  welcome later, never the reply.
+  `/stats`, `/leaderboard`), phase two of the deferred reply sends the same explainer as a
+  second ephemeral follow-up on the interaction token, after the view they asked for, and
+  stamps `PROFILE.welcomed_at` (`store.mark_welcomed`). `/help` stamps it too, so nobody
+  is welcomed twice. The check is one GetItem per deferred click. The inline fallback path
+  (no self-invoke) skips it, and any store or Discord failure costs a repeat welcome
+  later, never the reply.
 - **Usage log.** Every verified interaction except Discord's endpoint PING prints one
   JSON line before it is routed (`interaction_lambda.log_interaction`):
   `{"event": "interaction", "kind": "command" | "component" | "modal", "name": "play" |

@@ -25,6 +25,7 @@ By default, the app picks a rotation of games for the day for users to compete i
 | **Reactions** | Within a minute of a result being posted, in any of the server's scores channels, the bot reacts to it with how it went (💯 aced, 😎 great, 🙂 good, 😬 rough, 💩 poop) and where it placed in that game at that moment (🥇 🥈 🥉, 👍 below third, nothing for the first to post). Great, good and rough are set per game; switch reactions off for one game on its **Settings** under Games in `/setup`, or for every game under Basics. |
 | **`/play`** | A private list of games as buttons, linking straight to each puzzle, ordered by what the server is actually playing: every game the server has **On /play** *except* the ones already on the sticky, so the two don't repeat; **`/play all:true`** puts them all in one list. |
 | **`/stats`** | A private card of your own, everything you've done in the server: medals, records, how often you win each game, how you do against the players you meet most, and every streak, now and at its best. |
+| **`/leaderboard`** | A private copy of the leaderboard for whoever asks, whether or not the server keeps one in a channel. |
 | **`/suggest`** | Anyone can propose a game the bot doesn't support yet. |
 | **`/setup`** | Where admins configure the server (needs **Manage Server**). |
 

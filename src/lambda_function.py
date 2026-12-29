@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from game_parser import (build_games, compute_puzzle_numbers, next_rotation,
-                         game_sort_key, game_link_button, scoring_players, shown_streak)
+                         game_sort_key, game_link_button, scoring_players)
 from scoreboard import (
     DISCORD_API_BASE, make_session, fetch_day, merged, fetch_bot_guild_ids,
     reference_date, is_scoreboard_message, guild_aggs, forget_aggs, send,
@@ -18,10 +18,8 @@ from scoreboard import (
     MAX_BUTTONS_PER_ROW, MAX_ACTION_ROWS, CHANNEL_NEEDS,
 )
 import commentary
-from people import Roster
-from pictures import (Showing, keep_posted, leaderboard_picture, names_line, post_silently,
-                      scoreboard_picture)
-from server_day import archived_days, read_day
+from pictures import Showing, keep_posted, names_line, post_silently, scoreboard_picture
+from server_day import read_day, server_leaderboard
 import store
 
 # Global bot identity only -- every per-server setting (channels, timezone,
@@ -675,21 +673,15 @@ def leaderboard_tick(cfg, is_test, test_channel_id):
     last_finalized_day on; a read too soon to see that leaves it to the next
     hour. A test run posts the picture to the test channel and records nothing.
     """
-    gid = cfg['guild_id']
-    cfg = store.get_config(gid)
+    cfg = store.get_config(cfg['guild_id'])
     end = cfg['last_finalized_day']
     if not end:
         return 'leaderboard: waiting for a first day'
-
-    def draw():
-        server = guild_aggs(gid).get(store.SERVER_AGG_SK)
-        streak = store.display_streak(server, store.next_day_str(end), played=False)
-        return leaderboard_picture(archived_days(cfg), end, Roster(_session, gid),
-                                   shown_streak(streak))
     if not is_test:
-        did = keep_posted(_session, cfg, store.LEADERBOARD_CHANNEL, Showing(end, draw))
+        did = keep_posted(_session, cfg, store.LEADERBOARD_CHANNEL,
+                          Showing(end, lambda: server_leaderboard(_session, cfg)))
         return f'leaderboard: {did}'
-    picture = draw()
+    picture = server_leaderboard(_session, cfg)
     if picture is None:
         return 'leaderboard: nothing to show yet'
     post_silently(_session, test_channel_id, picture)

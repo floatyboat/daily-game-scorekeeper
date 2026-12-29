@@ -903,6 +903,14 @@ def get_crown(guild_id):
     return table().get_item(Key={'PK': guild_pk(guild_id), 'SK': CROWN_AGG_SK}).get('Item')
 
 
+def get_server_agg(guild_id):
+    """The server's own streak and totals, or None before its first fold. Read
+    past the cache as get_crown is, for the leaderboard, and consistently: its
+    channel keeps for a day what is drawn moments after the fold."""
+    return table().get_item(Key={'PK': guild_pk(guild_id), 'SK': SERVER_AGG_SK},
+                            ConsistentRead=True).get('Item')
+
+
 def effective_config(item):
     """Stored config item -> plain dict with defaults filled and every value run
     through its field's coercion, so callers never see DynamoDB types (numbers

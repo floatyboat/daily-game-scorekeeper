@@ -57,6 +57,13 @@ COMMANDS = [
         'type': CHAT_INPUT,
     },
     {
+        # The picture the leaderboard channel keeps, for whoever asks: just as
+        # quiet, and there whether or not the server has picked a channel.
+        'name': 'leaderboard',
+        'description': "The server's leaderboard: the last 30 days beside all time",
+        'type': CHAT_INPUT,
+    },
+    {
         # No permission gate and no options: anyone can suggest, and the reply is
         # a modal (interaction_lambda.suggest_modal) because the payload is a
         # multi-line paste that command options can't carry.

@@ -10,9 +10,12 @@ from zoneinfo import ZoneInfo
 
 import store
 from boards import Board
-from game_parser import BOARD_TITLE, build_games, format_scoreboard_components, points_per_game
+from game_parser import (
+    BOARD_TITLE, build_games, format_scoreboard_components, points_per_game, shown_streak,
+)
 from history import build_day
 from people import Roster, build_avatar_pool
+from pictures import leaderboard_picture
 from scoreboard import (
     Parse, gather_players_streaks, gather_streaks, parse_results, player_aggs_loader,
 )
@@ -139,3 +142,16 @@ def archived_days(cfg):
                 for item in store.fetch_days(guild_id, '0000-00-00', through)]
         _archives[guild_id] = (through, counted), days
     return _archives[guild_id][1]
+
+
+def server_leaderboard(session, cfg):
+    """The server's leaderboard through its last day on record, as a Picture:
+    what its channel keeps and /leaderboard answers with. None while it has
+    nothing to show."""
+    guild_id, end = cfg['guild_id'], cfg['last_finalized_day']
+    if not end:
+        return None
+    streak = store.display_streak(store.get_server_agg(guild_id), store.next_day_str(end),
+                                  played=False)
+    return leaderboard_picture(archived_days(cfg), end, Roster(session, guild_id),
+                               shown_streak(streak))

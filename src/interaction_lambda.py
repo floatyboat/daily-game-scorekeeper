@@ -23,7 +23,7 @@ from scoreboard import (
     MAX_BUTTONS_PER_ROW, MAX_PLAY_GAMES, MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL,
     FLAG_IS_COMPONENTS_V2,
 )
-from server_day import archived_days, read_day
+from server_day import archived_days, read_day, server_leaderboard
 import setup_panel
 import store
 
@@ -58,11 +58,11 @@ def guild_cfg(guild_id, strict=False):
     """Effective config for the interaction's guild; defaults when the guild
     never ran /setup (a legitimate state -- the summary then says so).
 
-    Live views (/play, /stats, the sticky buttons) also fall back to defaults
-    when the store itself is unreachable: they must render either way, they
-    just use stock settings. The admin surfaces pass strict=True instead --
-    showing an admin a plausible-looking default config when the read failed
-    reads as "my settings vanished", so let admin_dispatch turn it into a
+    Live views (/play, /stats, /leaderboard, the sticky buttons) also fall back
+    to defaults when the store itself is unreachable: they must render either
+    way, they just use stock settings. The admin surfaces pass strict=True
+    instead -- showing an admin a plausible-looking default config when the read
+    failed reads as "my settings vanished", so let admin_dispatch turn it into a
     try-again message.
     """
     try:
@@ -105,9 +105,9 @@ def _ephemeral(content, components=None):
 
 
 # --- The live views -------------------------------------------------------------
-# The replies to the Scores button, /stats and the Games button (or /play), each
-# as what live_view returns: the message's fields, and the picture over them or
-# None.
+# The replies to the Scores button, /stats, /leaderboard and the Games button (or
+# /play), each as what live_view returns: the message's fields, and the picture
+# over them or None.
 
 PICTURE_REPLY = {'flags': FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2}
 
@@ -128,30 +128,49 @@ def scores_view(channel_id, cfg, pictures):
             'components': today.text_board(title="Today's Scores", live=True)}, None
 
 
-STATS_NO_GUILD = ("\U0001F4CA Stats are per-server — run this in a server "
-                  "where the scoreboard is set up.")
-STATS_UNAVAILABLE = "\U0001F4CA Couldn't read your stats just now — try again shortly."
-STATS_EMPTY = ("\U0001F4CA No stats yet — post a result in the scoreboard channel "
-               "and your first streak starts today.")
+# What /stats and /leaderboard say when there is no picture to answer with.
+NO_GUILD = ("\U0001F4CA Stats are per-server — run this in a server "
+            "where the scoreboard is set up.")
+NO_PICTURE = "\U0001F4CA Couldn't draw that just now — try again shortly."
+NO_STATS = ("\U0001F4CA No stats yet — post a result in the scoreboard channel "
+            "and your first streak starts today.")
+NO_LEADERBOARD = ("\U0001F4CA No leaderboard yet — nobody has earned a point on a "
+                  "daily board in the last 30 days.")
+
+
+def picture_view(cfg, pictures, draw, nothing):
+    """A view with no telling in words: the Picture draw() makes, or a line
+    saying why there isn't one, which is `nothing` when draw() returns None."""
+    if not cfg['guild_id']:
+        line = NO_GUILD
+    elif not pictures:
+        line = NO_PICTURE
+    else:
+        picture = draw()
+        if picture:
+            return PICTURE_REPLY, picture
+        line = nothing
+    return _ephemeral(line)['data'], None
 
 
 def stats_view(channel_id, cfg, user_id, pictures):
-    """The invoker's own card (stats_card.py). There is no telling it in words,
-    so without its picture the reply asks them to try again.
+    """The invoker's own card (stats_card.py).
 
     Today is read off the scores channels rather than wherever /stats was typed:
     they are where results are posted, so only they can tell whether today
     already counts.
     """
-    guild_id, end = cfg['guild_id'], cfg['last_finalized_day']
-    if not (guild_id and user_id):
-        return _ephemeral(STATS_NO_GUILD)['data'], None
-    if not pictures:
-        return _ephemeral(STATS_UNAVAILABLE)['data'], None
-    today = read_today(channel_id, cfg)
-    picture = stats_picture(archived_days(cfg), end or store.prev_day_str(today.day),
-                            today.history, user_id, today.roster)
-    return (PICTURE_REPLY, picture) if picture else (_ephemeral(STATS_EMPTY)['data'], None)
+    def draw():
+        today = read_today(channel_id, cfg)
+        end = cfg['last_finalized_day'] or store.prev_day_str(today.day)
+        return stats_picture(archived_days(cfg), end, today.history, user_id, today.roster)
+    return picture_view(cfg, pictures, draw, NO_STATS)
+
+
+def leaderboard_view(cfg, pictures):
+    """What the leaderboard channel keeps, whether or not the server has one."""
+    return picture_view(cfg, pictures, lambda: server_leaderboard(_session, cfg),
+                        NO_LEADERBOARD)
 
 
 # --- /help and the one-time welcome ----------------------------------------------
@@ -245,8 +264,11 @@ def build_help_text(cfg):
                      f"otherwise), and how it went on top of that ({listed}), plus a "
                      f"flourish or two on the best of them. Every face but the "
                      f"{tiers[ACED]} is picked at random, so no two days read the same.")
-    lines.append("-# `/play` today's games · `/stats` your record here · `/suggest` propose a "
-                 "game · `/help` this again")
+    # Drawn from the points on the daily boards, so it takes both to have one.
+    leaderboard = ('`/leaderboard` the standings · '
+                   if board and cfg['scoring'] != SCORING_OFF else '')
+    lines.append(f"-# `/play` today's games · `/stats` your record here · {leaderboard}"
+                 "`/suggest` propose a game · `/help` this again")
     return '\n'.join(lines)
 
 
@@ -275,9 +297,10 @@ def handle_help(body):
 
 def welcome_if_new(guild_id, user_id, application_id, token):
     """The explainer as a second ephemeral message under a player's FIRST live
-    view (Games, Scores, /stats), sent from phase two of the deferred reply on
-    the same interaction token. PROFILE.welcomed_at records that it went out;
-    the check is one GetItem per click. True when the follow-up was sent.
+    view (Games, Scores, /stats, /leaderboard), sent from phase two of the
+    deferred reply on the same interaction token. PROFILE.welcomed_at records
+    that it went out; the check is one GetItem per click. True when the
+    follow-up was sent.
 
     Never fails the view it rides under: any store or Discord problem just
     means the welcome waits for the next click.
@@ -534,7 +557,8 @@ def play_view(channel_id, cfg, user_id=None, show_all=False):
 #   from roughly every other click into a rarity; the deferral above stays as
 #   the backstop for the colds that remain (a deploy, a concurrent overlap).
 
-ACTION_PLAY, ACTION_SCORES, ACTION_STATS = 'play', 'scores', 'stats'
+ACTION_PLAY, ACTION_SCORES, ACTION_STATS, ACTION_LEADERBOARD = (
+    'play', 'scores', 'stats', 'leaderboard')
 
 # Envelope key for the self-invoke payload. Only ever read off a direct
 # invocation -- anything arriving through the public Function URL carries a
@@ -595,6 +619,8 @@ def live_view(work, cfg, pictures=True):
         return scores_view(channel_id, cfg, pictures)
     if work['action'] == ACTION_STATS:
         return stats_view(channel_id, cfg, user_id, pictures)
+    if work['action'] == ACTION_LEADERBOARD:
+        return leaderboard_view(cfg, pictures)
     return play_view(channel_id, cfg, user_id, work.get('show_all')), None
 
 
@@ -1151,6 +1177,8 @@ def lambda_handler(event, context):
             return _http(defer(ACTION_PLAY, body))
         if command_name == 'stats':
             return _http(defer(ACTION_STATS, body))
+        if command_name == 'leaderboard':
+            return _http(defer(ACTION_LEADERBOARD, body))
         if command_name == 'help':
             return _http(guarded(handle_help, body))
         if command_name == 'setup':
