@@ -960,10 +960,11 @@ retroactively.
   listed — `/play`'s buttons, the sticky's game row, every picture, the last call, the
   streak-ended lines, `/setup`'s menus and game pages — so the app presents one consistent
   order. The leaderboard isn't about one day and shows no game's own streak, so there the
-  first two tiers fall away (`stats.Window.in_order`). The one exception is a player's own
-  card, whose games are in the order they play them most. One helper (`game_link_button`)
-  renders every game link button: emoji, title, and a streak suffix — `🔗 Connections 🔥14`.
-  Today's live count orders the list but is not in the label. `sticky_row_games` sits on
+  first two tiers fall away (`stats.Window.in_order`). There are two exceptions: a player's
+  own card, whose games are in the order they play them most, and the leaderboard's Streaks,
+  which go by length. One helper (`game_link_button`) renders every game link button: emoji,
+  title, and a streak suffix — `🔗 Connections 🔥14`. Today's live count orders the list but
+  is not in the label. `sticky_row_games` sits on
   the same ordering and is the single definition of *what the sticky is showing*: the
   sticky renders it and the `/play` list subtracts it, so the two can never drift into
   showing one game twice or dropping one between them.
@@ -1087,12 +1088,15 @@ into a PNG by resvg, one small wheel and no browser.
   and no word of the answer; a share with none of them gets the game's emoji.
 - **The leaderboard** is two pages in one. The last 30 days: the standings, with a bead for
   each day played; who wins each game most, the rivals and the closest finishes, which each
-  take three meetings to count; and the longest streaks. All time: days won and the longest
-  runs, the record in each game and who holds it, and the longest streaks ever. Games won
-  are a total, except on a server that has only ever played one game: there it would be the
-  days won over again, and a share says more. A tray or a column with nothing in it yet is
-  left out and the page closes up around it, and there is no leaderboard until somebody has
-  a point in the last 30 days, so none at all where `scoring` is `off`.
+  take three meetings to count; and the longest streaks, by how long they are still going
+  and then by their best. All time: days won and the longest runs, the record in each game
+  and who holds it, and the longest streaks ever, by their best. Both lists of streaks take
+  the highest numbers, whoever's and in whatever game, so a game can be in one several
+  times; the longest day streak stands above them. Games won are a total, except on a server
+  that has only ever played one game: there it would be the days won over again, and a share
+  says more. A tray or a column with nothing in it yet is left out and the page closes up
+  around it, and there is no leaderboard until somebody has a point in the last 30 days, so
+  none at all where `scoring` is `off`.
 - **A player's card** has their medals, their longest run of boards on top, results and
   records, then how often they win each game, their record against each rival, and every
   streak, now and at its best.

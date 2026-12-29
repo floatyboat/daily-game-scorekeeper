@@ -35,7 +35,7 @@ def leaderboard(days, end, name, streak=0):
         older = [[day_streaks(ever, always, 320), results(ever, game, always, 440)]]
     else:
         recent = [[champs(w, 410), rivals(w, lately, DEEP, 350)],
-                  [closest_finishes(w, 410), streaks(w, 1, 350)]]
+                  [closest_finishes(w, 410), streaks(w, 1, 350, active_first=True)]]
         older = [[records(ever)], [streaks(ever, 2)]]
     return facing(
         (f'{SPECS[game].emoji} Leaderboard' if game else 'Leaderboard', '30 days',
@@ -205,43 +205,47 @@ def closest_finishes(w, part):
     return Tray(draw, HEAD + len(games) * STEP - 3, part) if games else None
 
 
-def _streak_lines(w):
-    """[(active, best, game)], days with anything played first: the longest
-    streak in each game now and in the window, both as (length, whose)."""
-    def longest_of(runs):
-        most = max((r.length for r in runs), default=0)
-        return most, sorted({r.uid for r in runs if r.length == most})
-    lines = []
-    for game in (None, *w.in_order(w.games)):
-        runs = [r for r in w.runs(game) if r.last >= w.calendar[0] and r.length >= 2]
-        if runs:
-            lines.append((longest_of([r for r in runs if r.last == w.end]), longest_of(runs), game))
-    return lines
+def _streaks_in(w, game=None):
+    """{player: (active, best)}: their streak in a game, or of days with anything
+    played, as it stands and at its longest in the window."""
+    runs = [r for r in w.runs(game) if r.last >= w.calendar[0] and r.length >= 2]
+    active = longest(r for r in runs if r.last == w.end)
+    return {uid: (active.get(uid, 0), best) for uid, best in sorted(longest(runs).items())}
 
 
-def streaks(w, columns, part=1):
-    """Who has the longest streak in each game, now and at its best."""
-    lines = _streak_lines(w)[:DEEP * columns]
-    columns = -(-len(lines) // DEEP)          # as many as there are games for
+def streaks(w, columns, part=1, active_first=False):
+    """The longest streaks there are, whoever's and in whatever game: by their
+    best or, with active_first, by how long they are still going, and the other
+    settles a tie. Above them all is the longest of days with anything played."""
+    def order(lengths):
+        return lengths if active_first else lengths[::-1]
+
+    days = _streaks_in(w)
+    if not days:
+        return None
+    top = max(days.values(), key=order)
+    games = [(lengths, [uid], game) for game in w.in_order(w.games)
+             for uid, lengths in _streaks_in(w, game).items()]
+    lines = [(top, [uid for uid in days if days[uid] == top], None),
+             *sorted(games, key=lambda line: order(line[0]), reverse=True)][:DEEP * columns]
+    deep = -(-len(lines) // columns)
 
     def draw(x, y, width):
         out, wide = tray_name('Streaks', x, y), (width - 24 * (columns - 1)) / columns
-        for i in range(columns):
-            left, shown = x + i * (wide + 24), lines[i * DEEP:(i + 1) * DEEP]
-            active, right = left + wide - 66, left + wide
+        for i in range(-(-len(lines) // deep)):
+            left, shown = x + i * (wide + 24), lines[i * deep:(i + 1) * deep]
+            active, right = left + wide - 48, left + wide
             out += column_name(active, y, 'Active') + column_name(right, y, 'Best')
             # The faces of a column line up, clear of its longest number.
-            lit, long = (max(measure(s[k][0], 15.5, 700) for s in shown) + 6 for k in (0, 1))
-            for j, ((now, on), (best, held), game) in enumerate(shown):
-                cy, (mark, title) = y + HEAD + 13 + j * STEP, streak_name(game)
-                room = active - left - 23 - (lit + 18 + 28 if now else 14)
-                out += emoji(left + 9, cy, mark, 17) + shrunk(left + 23, cy, title, 14.5, room)
-                out += text(right, cy, best, 15.5, 700, anchor='end')
-                out += faces(held, right - long, cy, 11)
-                out += (flame(active, cy, now, 15.5) + faces(on, active - lit - 18, cy, 11) if now
+            lit = max(measure(now, 15.5, 700) for (now, _), *_ in shown) + 24
+            for j, ((now, best), uids, game) in enumerate(shown):
+                cy = y + HEAD + 13 + j * STEP
+                out += _held(game, uids, left, active - lit, cy)
+                out += (flame(active, cy, now, 15.5) if now
                         else text(active, cy, '–', 15.5, 400, STEEL, 'end'))
+                out += text(right, cy, best, 15.5, 700, anchor='end')
         return out
-    return Tray(draw, HEAD + min(len(lines), DEEP) * STEP - 3, part) if lines else None
+    return Tray(draw, HEAD + deep * STEP - 3, part)
 
 
 # --- One game's trays -----------------------------------------------------------------

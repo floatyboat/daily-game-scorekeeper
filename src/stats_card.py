@@ -1,7 +1,7 @@
 """A player's own card, what /stats answers with: everything they have done here.
 
-Its lists of games are in the order the player plays them most, the one place in
-the bot that isn't in the server's own order: this page is about one person.
+Its lists of games are in the order the player plays them most and not in the
+server's own: this page is about one person.
 """
 from collections import Counter
 
