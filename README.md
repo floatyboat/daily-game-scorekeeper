@@ -17,7 +17,7 @@ By default, the app picks a rotation of games for the day for users to compete i
 
 | Surface | What it is |
 |---|---|
-| **Daily scoreboard** | A picture, posted and pinned to the board channel once a day at the server's chosen hour: a row for each game and a column for each player, with gold, silver and bronze in every game, the day's points, the server's streaks and each player's own. A line under it pings everyone who's on it. With only one game played, every result in it is drawn instead. |
+| **Daily scoreboard** | A picture, posted and pinned to the board channel once a day at the server's chosen hour: a row for each game (with its puzzle number) and a column for each player, with gold, silver and bronze in every game, the day's points, the server's streaks and each player's own. A line under it pings everyone who's on it. With only one game played, every result in it is drawn instead. |
 | **Live scores** | The same picture for today so far, in one message that's updated within seconds of each result and kept at the bottom of its channel. Off until an admin picks a channel for it. |
 | **Leaderboard** | One picture with the last 30 days beside all time: standings, champions, rivals, closest finishes, records and streaks, updated with each day's board and kept at the bottom of its channel. Off until an admin picks a channel for it. |
 | **Today's games** | Posted at the server's day start while rotation is on (the default): the rotating subset of games that scores today, as play links. Lands right under the board when the board posts at that same hour. Servers that would rather not have a second daily message can switch just this post off. |

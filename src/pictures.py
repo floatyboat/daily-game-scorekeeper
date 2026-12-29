@@ -44,7 +44,7 @@ def top_scores_picture(board, roster, counted_only=False):
     drawing = top_scores(board, counted_only)
     if drawing is None:
         return None
-    said = [_said(board, level[0].game, level) for level in board.best(counted_only)]
+    said = [_said(board, SPECS[level[0].game].title, level) for level in board.best(counted_only)]
     return finished(TOP_SCORES_FILE, _alt('Top scores', board, said), drawing, roster)
 
 
@@ -56,13 +56,14 @@ def _board_alt(board):
     totals = board.day.totals
     points = ', '.join(f'{board.name(uid)} {totals[uid]}'
                        for uid in board.players if totals.get(uid))
-    return _alt('Scoreboard', board, [points, *(_said(board, game, board.day.games[game].values())
-                                                for game in board.counted + board.others)])
+    said = [_said(board, f'{SPECS[game].title} {board.day.puzzle(game)}',
+                  board.day.games[game].values()) for game in board.counted + board.others]
+    return _alt('Scoreboard', board, [points, *said])
 
 
-def _said(board, game, results):
+def _said(board, title, results):
     """'Wordle: Ana 2/6, Ben 4/6'."""
-    return f'{SPECS[game].title}: ' + ', '.join(
+    return f'{title}: ' + ', '.join(
         f'{board.name(r.uid)} {printed(r)}' for r in sorted(results, key=lambda r: r.place))
 
 

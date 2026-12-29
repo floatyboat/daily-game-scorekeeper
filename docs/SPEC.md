@@ -1065,20 +1065,22 @@ into a PNG by resvg, one small wheel and no browser.
   run of days: standings, rates, rivals, records, streaks and reigns.
 - **The scoreboard** (`boards.scoreboard`): a column for each player, most points first, and
   a row for each game, the ones that count above a divider, with every game's podium in
-  gold, silver and bronze. The server's day streak is in the header and a game's beside its
-  name; a player's own is on a dark tag, on their points for the day streak and on their
-  score for a game's. The board of a closed day also shows what it ended, as 💔: a game
-  nobody played takes a row of its own at the foot, and a player who sat the day out a
-  faded column. They aren't in the line of names, so nobody is pinged for not playing.
+  gold, silver and bronze. The number of the day's puzzle is on a light tag beside its game's
+  name, as `#1228` for December 28 where a game's puzzles go by date (`Day.puzzle`). The
+  server's day streak is in the header and a game's after its number; a player's own is on a
+  dark tag, on their points for the day streak and on their score for a game's. The board of
+  a closed day also shows what it ended, as 💔: a game nobody played takes a row of its own at
+  the foot, and a player who sat the day out a faded column. They aren't in the line of
+  names, so nobody is pinged for not playing.
 - **One game's results** (`boards.results_board`) take the scoreboard's place on a closed day
   with a single game played, whatever the rotation: every result drawn, on a tile each or,
-  for a drawing that fits on a line, in a list. The game's name and streak stand over them, a
-  player's day streak goes by their name, and the games whose streaks ended go under it all,
-  beside whoever lost their own. A day still open keeps to the scoreboard, since another
-  game can come in at any time.
+  for a drawing that fits on a line, in a list. The game's name, number and streak stand over
+  them, a player's day streak goes by their name, and the games whose streaks ended go under
+  it all, beside whoever lost their own. A day still open keeps to the scoreboard, since
+  another game can come in at any time.
 - **A server that plays one game** (`Board.servers_game`: its rotation holds one, or without
   a rotation nobody has played another in 30 days) sees that game's results from the first
-  one in, with its name in the header. Its Top scores are the three best, and its
+  one in, with its name and number in the header. Its Top scores are the three best, and its
   leaderboard trades the trays that compare games for how its results spread.
 - **Top scores** draws the best result in each game: the first one in where several are
   level, with the others' faces behind.

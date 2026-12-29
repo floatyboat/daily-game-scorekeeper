@@ -143,11 +143,11 @@ def scoreboard(board):
     divider. A streak that ended is on show too: a game's in a row of its own
     where nobody played it, and a player's in a faded column where they sat the
     day out."""
-    day, streaks, counted, server = board.day, board.streaks, board.counted, board.games_streaks
+    day, streaks, counted = board.day, board.streaks, board.counted
     title, date = 'Scoreboard', short_date(day.day)
     games = counted + board.others + board.in_order(board.ended.keys() - day.games.keys())
     players = board.players + board.sat_out
-    titles = max(TITLES, *(_title_width(g, server.get(g)) + 14 for g in games))
+    titles = max(TITLES, *(_title_width(board, g) + 14 for g in games))
     pill = min(max(CELL[0], *(_score_width(r, streaks.get((u, g))) for g in games
                               for u, r in day.games.get(g, {}).items())), CELL[1])
     # Columns are as wide as they like until the page is full. Then they narrow
@@ -171,7 +171,7 @@ def scoreboard(board):
             out += line(LEFT, y + 8, width - LEFT, y + 8, STEEL, 2.5)
             y += 16
         cy, rows = y + ROW / 2, day.games.get(game, {})
-        out += _game_name(LEFT, cy, game, server.get(game))
+        out += _game_name(board, game, cy)
         out += rod(LEFT + titles + 5, width - LEFT - 1, cy)
         for uid, cx in at.items():
             streak = streaks.get((uid, game))
@@ -234,21 +234,35 @@ def _score_cell(cx, cy, r, wide, note='', streak=None):
     return out + text(cx, y, shown, size, 700 if medal else 600, ink, 'middle')
 
 
-def _title_width(game, streak):
-    """How much of a row a game's name takes, with its streak."""
-    return (31 + measure(SPECS[game].title, 15.5, 600)
+def _number_width(number):
+    return measure(number, 12, 700) + 10
+
+
+def _number_tag(x, cy, number):
+    """Which of a game's puzzles it was, dark on a light tag that starts at x."""
+    wide = _number_width(number)
+    return (rect(x, cy - 9, wide, 18, MUTED, 6)
+            + text(x + wide / 2, cy, number, 12, 700, INK, 'middle'))
+
+
+def _title_width(board, game):
+    """How much of a row a game's name takes, with its number and its streak."""
+    streak = board.games_streaks.get(game)
+    return (38 + measure(SPECS[game].title, 15.5, 600) + _number_width(board.day.puzzle(game))
             + (20 + measure(streak[0], 13, 700) if streak else 0))
 
 
-def _game_name(left, cy, game, streak):
-    """A game's mark and title at the start of its row, with the server's own
-    streak in it, (length, alive)."""
-    spec = SPECS[game]
-    out = emoji(left + 13, cy, spec.emoji, 20) + text(left + 31, cy, spec.title, 15.5, 600)
+def _game_name(board, game, cy):
+    """A game's mark and title at the start of its row, with the number of the
+    day's puzzle and the server's own streak in the game."""
+    spec, number, streak = SPECS[game], board.day.puzzle(game), board.games_streaks.get(game)
+    x = LEFT + 38 + measure(spec.title, 15.5, 600)
+    out = (emoji(LEFT + 13, cy, spec.emoji, 20) + text(LEFT + 31, cy, spec.title, 15.5, 600)
+           + _number_tag(x, cy, number))
     if streak:
-        x = left + 36 + measure(spec.title, 15.5, 600)
-        out += emoji(x + 7, cy - 1, _mark(streak[1]), 13)
-        out += text(x + 15, cy, streak[0], 13, 700, MUTED)
+        length, alive = streak
+        x += _number_width(number) + 5
+        out += emoji(x + 7, cy - 1, _mark(alive), 13) + text(x + 15, cy, length, 13, 700, MUTED)
     return out
 
 
@@ -307,21 +321,21 @@ def _score(right, y, r, size):
 def results_board(board, game):
     """Every result in the day's one game, drawn. A server that plays no other
     gets the game's own page. Anywhere else it is still the scoreboard: the
-    game's name and streak stand over the results, and the games whose streaks
-    ended go under them."""
-    date, streaks = short_date(board.day.day), board.games_streaks
-    ended = board.in_order(board.ended.keys() - {game})
+    game's name, number and streak stand over the results, and the games whose
+    streaks ended go under them."""
+    date, ended = short_date(board.day.day), board.in_order(board.ended.keys() - {game})
     if game == board.servers_game:
-        title, named, top = f'{SPECS[game].emoji} {SPECS[game].title}', [], TOP
+        title = f'{SPECS[game].emoji} {SPECS[game].title} {board.day.puzzle(game)}'
+        named, top = [], TOP
     else:
         title, named, top = 'Scoreboard', [game, *ended], TOP + 32
     least = max([narrowest(title, date, board.streak),
-                 *(2 * LEFT + _title_width(g, streaks.get(g)) for g in named)])
+                 *(2 * LEFT + _title_width(board, g) for g in named)])
     several = len(board.day.games[game]) + len(board.sat_out) > 1
     lay_out = _listed if several and SPECS[game].art.one_line else _on_tiles
     out, width, bottom = lay_out(board, game, top, least)
     if named:
-        out += _game_name(LEFT, TOP + 10, game, streaks.get(game))
+        out += _game_name(board, game, TOP + 10)
     if ended:
         out += _ended_games(board, ended, bottom, width)
         bottom += 16 + len(ended) * ROW
@@ -333,11 +347,11 @@ def _ended_games(board, games, y, width):
     those who lost their own in it as there is room for."""
     out = line(LEFT, y + 14, width - LEFT, y + 14, STEEL, 2.5)
     for i, game in enumerate(games):
-        cy, right, streak = y + 22 + (i + 0.5) * ROW, width - LEFT, board.games_streaks[game]
-        out += _game_name(LEFT, cy, game, streak)
+        cy, right = y + 22 + (i + 0.5) * ROW, width - LEFT
+        out += _game_name(board, game, cy)
         for uid, own in board.lost(game):
             tag = tag_width(own)
-            if right - tag - 22 < LEFT + _title_width(game, streak) + 8:
+            if right - tag - 22 < LEFT + _title_width(board, game) + 8:
                 break
             out += face(uid, right - tag - 13, cy, 9) + streak_tag(right - tag / 2, cy, own)
             right -= tag + 32

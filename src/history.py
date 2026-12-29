@@ -10,7 +10,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from game_parser import (ACED, GAME_SPECS, SCORING_OFF, _mmss, crowned, format_travle_score,
-                         is_poop, performance_tier, score_sort_key, scored_totals)
+                         is_poop, performance_tier, puzzle_label, score_sort_key, scored_totals)
 
 SPECS = {spec.key: spec for spec in GAME_SPECS}
 
@@ -88,6 +88,11 @@ class Day:
         """Everyone with a result, in an order that never changes, so that a
         tie between two of them always goes the same way."""
         return sorted({u for rows in self.games.values() for u in rows})
+
+    def puzzle(self, game):
+        """Which of a game's puzzles the day had, as its board says it: '#1234'."""
+        date = datetime.fromisoformat(self.day)
+        return puzzle_label(SPECS[game].puzzle(date), date)
 
 
 def build_day(item):
