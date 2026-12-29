@@ -1246,7 +1246,8 @@ result by seconds, and a server where nothing happens costs next to nothing.
 - **Running one.** The listener invokes the sticky lambda with `{'guild_id': ...}` and waits
   for the answer. A server gets one pass at a time, ten seconds apart at least, and no more
   than three run at once, since the account runs ten lambdas at most, clicks included. A
-  pass that fails gets another after a minute, then after two, four and so on.
+  pass that fails, or can't update the live scores, gets another after a minute, then after
+  two, four and so on.
 - **Nobody on watch.** The sticky lambda also has a schedule of its own, every minute. While a
   listener is on watch (`store.someone_listening`), all that does is keep the function warm.
   With the listener broken, switched off or cut off from Discord, it goes over every server

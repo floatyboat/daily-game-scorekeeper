@@ -558,19 +558,19 @@ def run_guild(cfg, force=False, changed=False):
     so_far = read_day(_session, cfg, today, merged(by_channel))
     board = yesterdays_board(cfg, by_channel, today_day, force)
 
-    action = 'no sticky'
+    action, failed = 'no sticky', False
     if has_sticky:
         action, said = run_sticky(so_far, by_channel, board, now_local, force)
         notes = said + notes
     if cfg[store.LIVE_CHANNEL] or cfg['live_message']:
         # Its own try/except: it must never cost the channel its sticky, nor
-        # keep the pass from settling. One that failed is tried again on the
-        # next pass, which the new hour starts at the latest.
+        # keep the pass from settling.
         try:
             notes.append(run_live_scores(so_far, board, force))
         except Exception as e:
             traceback.print_exc()
             notes.append(f'live scores FAILED {type(e).__name__}: {e}')
+            failed = True
     if not force and action in ('unchanged', 'no sticky'):
         # 'unchanged' guarantees the sticky's channel ends on the single,
         # settled sticky.
@@ -578,6 +578,9 @@ def run_guild(cfg, force=False, changed=False):
                              'newest': newest_ids(by_channel),
                              'expires': time.monotonic() + PROBE_MAX_AGE}
     note = f' ({", ".join(notes)})' if notes else ''
+    if failed:
+        # The rest of the pass is done. Raising has the listener start another.
+        raise RuntimeError(f'{action}{note}')
     return f'{action}{note}'
 
 
