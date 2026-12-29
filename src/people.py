@@ -177,17 +177,17 @@ class Roster:
 
 
 # --- Whose grid is whose --------------------------------------------------------
-# The Wordle app draws one image for everyone playing at the time, a face over
+# The Wordle app draws one image for everyone playing at the time, a face by
 # each grid, so the face is what says whose a grid is (game_parser._match_avatar).
 
 INITIAL_FONT = str(Path(__file__).parent / 'fonts' / 'Rubik-700.ttf')
 
 
-def _group_games(messages, checker):
-    """The Wordle app's messages in the window that show several players."""
+def _app_games(messages):
+    """The Wordle app's messages that show somebody's game."""
     return [msg for msg in messages
-            if (msg.get('author') or {}).get('id') == WORDLE_BOT_ID and checker(msg['timestamp'])
-            and any('finished games' in (att.get('description') or '')
+            if (msg.get('author') or {}).get('id') == WORDLE_BOT_ID
+            and any('finished' in (att.get('description') or '')
                     for att in msg.get('attachments') or ())]
 
 
@@ -227,21 +227,20 @@ def _initial_hash(name):
     return _avatar_ahash(face)
 
 
-def build_avatar_pool(session, messages, checker, guild_id=None):
-    """{uid: (face hash, ...)}: who may be behind a grid in a Wordle app image
-    of several players.
+def build_avatar_pool(session, messages, guild_id=None):
+    """{uid: (face hash, ...)}: who may be behind a grid in a Wordle app image.
 
     Anybody can join a game someone else posted without posting themselves, so
     the candidates are every member the server has a result from and every
-    member the app names, besides whoever posted in the window. Someone with a
-    server avatar carries both of theirs, since the app may draw either, and
+    member the app names, besides whoever posted one of `messages`. Someone with
+    a server avatar carries both of theirs, since the app may draw either, and
     someone with none carries their initial.
 
-    Built only when the window holds such an image, since it costs a download
+    Built only when there is such an image among them, since it costs a download
     per picture the first time: a channel the app doesn't post in pays an
     in-memory scan of messages the caller already has.
     """
-    games = _group_games(messages, checker)
+    games = _app_games(messages)
     if not games:
         return {}
     members, candidates = server_members(session, guild_id), people_in(messages)

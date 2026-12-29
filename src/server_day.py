@@ -10,9 +10,7 @@ from zoneinfo import ZoneInfo
 
 import store
 from boards import Board
-from game_parser import (
-    BOARD_TITLE, build_games, format_scoreboard_components, make_timestamp_checker, points_per_game,
-)
+from game_parser import BOARD_TITLE, build_games, format_scoreboard_components, points_per_game
 from history import build_day
 from people import Roster, build_avatar_pool
 from scoreboard import (
@@ -113,11 +111,10 @@ def read_day(session, cfg, date, messages):
     """The ServerDay for `date` out of `messages`, the server's scores channels'
     as one list, newest first (scoreboard.fetch_day, merged)."""
     guild_id, tz = cfg['guild_id'], ZoneInfo(cfg['timezone'])
-    opens, window = cfg['hours_after_midnight'], cfg['time_window_hours']
-    avatars = build_avatar_pool(session, messages, make_timestamp_checker(date, tz, opens, window),
-                                guild_id)
-    parse = parse_results(messages, date, tz, opens, window, keys=store.counted_games(cfg),
-                          guild_id=guild_id, avatar_hashes=avatars)
+    parse = parse_results(messages, date, tz, cfg['hours_after_midnight'],
+                          cfg['time_window_hours'], keys=store.counted_games(cfg),
+                          guild_id=guild_id,
+                          avatar_hashes=build_avatar_pool(session, messages, guild_id))
     return ServerDay(cfg, date, messages, parse, Roster(session, guild_id, messages),
                      player_aggs_loader(guild_id))
 

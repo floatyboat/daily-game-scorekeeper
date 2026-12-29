@@ -262,9 +262,10 @@ configured a dev channel, the command still answers, saying it has nowhere to se
 
 **Always on, nothing to configure.** The official
 [Wordle Discord bot](https://support.nytimes.com/s/article/wordle-discord-bot) posts
-results as images rather than text, and this bot reads them — matching each grid to a
-player by their avatar. A grid it can't match for certain is left out rather than given
-to the wrong player; pasting the share text always counts.
+results as images rather than text, and this bot reads them — matching each image to its
+day by the puzzle number on it, and each grid to a player by their avatar. In an image of
+several players, a grid it can't match for certain is left out rather than given to the
+wrong one; pasting the share text always counts.
 
 ---
 

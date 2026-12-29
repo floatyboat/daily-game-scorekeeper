@@ -342,18 +342,23 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
   configuration at all. That bot is one application, so it carries the same ID in every
   server it joins: `game_parser.WORDLE_BOT_ID` is a **constant, not a setting** — there is
   nothing per-server to discover, and no reason a server would want it pointed elsewhere.
+  An image counts for the puzzle whose number is over it, as a typed share does for the
+  number in it, so one from a player whose clock is ahead of the server's waits for its
+  day. The app draws a digit with the same pixels every time, so `_read_number` looks each
+  one up; an image whose number can't be read goes by when it was posted.
   Grids are attributed to players by avatar hash (`_match_avatar`). Anybody can join a
   game somebody else posted, so the candidates (`people.build_avatar_pool`) are every
   member the server has a result from and every member the app's own text names, besides
-  whoever posted that day, each with their server avatar and their account's, or with the
-  initial the app draws for somebody who has neither. A grid nobody's face is clearly the
-  closest to is left out rather than guessed at.
+  whoever posted in the messages read, each with their server avatar and their account's,
+  or with the initial the app draws for somebody who has neither. Among several, a grid
+  nobody's face is clearly the closest to is left out rather than guessed at. Alone in an
+  image, it goes to whoever pressed the app's button, who is nearly always its player.
 - **It is free where that bot isn't posting.** Both image paths key on the message's author
   being `WORDLE_BOT_ID`, and both are reached only after the text-pattern loop has already
   failed: `match_message` considers attachments only for that author, and
-  `build_avatar_pool` returns `{}` from an in-memory scan (`_group_games`) unless
-  the window actually holds a multi-player grid — before any member fetch or CDN round
-  trip. A server without the Wordle bot does no image work whatsoever.
+  `build_avatar_pool` returns `{}` from an in-memory scan (`_app_games`) unless the
+  messages read hold one of its images — before any member fetch or CDN round trip. A
+  server without the Wordle bot does no image work whatsoever.
 - Discord's payload caps bound the game surfaces (constants in `scoreboard.py` and
   `setup_panel.py`, noted at the `GAME_SPECS` declaration), and `check_limits` refuses a
   deploy past any of them. A game page is three components per game plus its text and two

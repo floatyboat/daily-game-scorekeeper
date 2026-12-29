@@ -227,12 +227,17 @@ def _detect_grids(img):
         grid_y = tile_rows[0][0]
         pitch_y = tile_rows[1][0] - tile_rows[0][0] if len(tile_rows) > 1 else pitch_x
 
-        # Multi-player layouts stack the avatar circle directly above each grid.
-        # Avatar diameter ≈ grid width; sits with a small gap above grid_y.
+        # Each avatar is a circle about as wide as its grid, a small gap away:
+        # directly above it, or for somebody playing alone, level with it on the
+        # left.
         grid_width = pitch_x * 5 - (pitch_x - cell_size)
         avatar_r = grid_width // 2
-        avatar_cx = grid_x + grid_width // 2
-        avatar_cy = max(0, grid_y - avatar_r - 18)
+        if len(best_bands) > 1:
+            avatar_cx = grid_x + grid_width // 2
+            avatar_cy = max(0, grid_y - avatar_r - 18)
+        else:
+            avatar_cx = grid_x - avatar_r - 26
+            avatar_cy = grid_y + DEFAULT_WORDLE_TOTAL * pitch_y // 2
 
         grids.append({
             'grid_x': grid_x,
@@ -246,6 +251,45 @@ def _detect_grids(img):
         })
 
     return grids
+
+
+# The digits 0 to 9 of the 'Wordle No. 2017' over every picture, eight pixels to
+# each. The app draws them the same to the pixel every time, wherever they stand
+# in the number.
+_DIGIT_WIDTH = 8
+_DIGIT_ROWS = (
+    '   ###      ##     ###    ####       ##   ######   ####  #######  ####     ###  ',
+    '  #  ##   ####   ##  ##  ##  ##     ###   #       ##  ##      ## ##   #   #  ## ',
+    ' ##   ##    ##   #    ##      #     ###   #      ##           #  ##   ## #    ##',
+    ' ##   ##    ##        #      ##    # ##   ####   ######      #    ##  #  #    ##',
+    ' #     #    ##       ##    ###    #  ##   #   #  ##   ##    ##    #####  ##   ##',
+    ' ##   ##    ##       #        #  ##  ##       ## ##    #    #    ##   ##  ######',
+    ' ##   ##    ##     ##         ## #######      ## ##   ##   ##    #    ##      ##',
+    '  #   #     ##    ##     ##   #      ##  ##   #   ##  #    ##    ##   ## ##  ## ',
+    '   ###    #####  #######  ####       ##   ####     ###     #      #####   ####  ',
+)
+
+
+def _digit_shapes(rows):
+    """Rows of pixels, cut into the digits standing side by side in them."""
+    return [tuple(row[x:x + _DIGIT_WIDTH] for row in rows)
+            for x in range(0, len(rows[0]), _DIGIT_WIDTH)]
+
+
+_DIGITS = {shape: str(digit) for digit, shape in enumerate(_digit_shapes(_DIGIT_ROWS))}
+_NUMBER_LEFT = 274      # where the four digits of a picture's number begin
+
+
+def _read_number(img):
+    """The puzzle number over a picture, or None where it isn't there as the app
+    draws it."""
+    strip = img.convert('L').crop((_NUMBER_LEFT, 0, _NUMBER_LEFT + 4 * _DIGIT_WIDTH, img.height))
+    pixels = strip.load()
+    rows = [''.join('#' if pixels[x, y] > 128 else ' ' for x in range(strip.width))
+            for y in range(strip.height)]
+    top = next((y for y, row in enumerate(rows) if '#' in row), 0)
+    digits = [_DIGITS.get(shape) for shape in _digit_shapes(rows[top:top + len(_DIGIT_ROWS)])]
+    return None if None in digits else int(''.join(digits))
 
 
 def _read_grid(img, grid):
@@ -344,14 +388,20 @@ def _match_avatar(img, grid, candidate_hashes, max_distance=12, margin=4):
     return best_uid
 
 
-def parse_wordle_image(image_bytes, candidate_hashes=None):
-    """Parse a Wordle bot preview image.
+class WordlePicture(NamedTuple):
+    """What a Wordle bot preview image shows."""
+    puzzle: int     # the number over it, or None where that can't be read
+    grids: list     # (user_id_or_None, score, squares) for each grid we could attribute
 
-    Returns a (user_id_or_None, score, squares) for every finished grid we
-    could attribute. For single-player images the user is None and the caller
-    assigns it from message metadata. For multi-player images there is one per
-    grid that we matched to a candidate user. Unfinished grids and unmatchable
-    grids are dropped.
+
+def parse_wordle_image(image_bytes, candidate_hashes=None):
+    """Parse a Wordle bot preview image into a WordlePicture.
+
+    Its grids are the finished ones we could attribute, each to the candidate
+    user its avatar matched. In a multi-player image an unmatchable grid is
+    dropped. In a single-player one its user is None, and the caller assigns
+    whoever ran the app: nearly always the player, though somebody else can take
+    up the game they opened.
     """
     from PIL import Image
     import io
@@ -364,10 +414,13 @@ def parse_wordle_image(image_bytes, candidate_hashes=None):
         score = _grid_score(rows)
         if score is None:
             continue
-        uid = _match_avatar(img, grid, candidate_hashes) if len(grids) > 1 else None
+        uid = _match_avatar(img, grid, candidate_hashes)
         if uid or len(grids) == 1:
             results.append((uid, score, '\n'.join(rows)))
-    return results
+    puzzle = _read_number(img)
+    if puzzle is None:
+        print('Wordle picture: no number read, going by when it was posted')
+    return WordlePicture(puzzle, results)
 
 
 _wordle_fetch_session = None
@@ -400,25 +453,25 @@ WORDLE_BOT_ID = '1211781489931452447'
 # never changes; the avatar-hash pool rides in the key because multi-player
 # attribution depends on it, and a changed pool (a member's new avatar) must
 # recompute. Without this, the sticky's one-minute tick re-downloaded and
-# re-decoded every in-window image on every pass. Only a completed download is
+# re-decoded every image it reads on every pass. Only a completed download is
 # cached -- a transient CDN failure stays retryable -- and callers must treat
-# the returned list as read-only. Cleared wholesale if it somehow outgrows any
-# plausible in-window population.
+# the returned grids as read-only. Cleared wholesale if it somehow outgrows any
+# plausible day's population.
 _wordle_result_cache = {}
 
 
 def parse_wordle_attachment(attachment, candidate_hashes=None):
     """Download and parse a Wordle bot image attachment.
 
-    Returns parse_wordle_image's list, or an empty one on skip/failure.
+    Returns parse_wordle_image's WordlePicture, or None on skip/failure.
     Skips recap images (streak summaries) — those use "solved" in their
     description rather than "finished"/"unfinished".
     """
     if not attachment.get('content_type', '').startswith('image/'):
-        return []
+        return None
     desc = attachment.get('description', '')
     if 'finished' not in desc:
-        return []
+        return None
     cache_key = (attachment.get('id') or attachment['url'].split('?', 1)[0],
                  tuple(sorted((candidate_hashes or {}).items())))
     if cache_key in _wordle_result_cache:
@@ -427,11 +480,11 @@ def parse_wordle_attachment(attachment, candidate_hashes=None):
         img_response = _get_wordle_fetch_session().get(attachment['url'], timeout=4)
         img_response.raise_for_status()
     except Exception:
-        return []
+        return None
     try:
         result = parse_wordle_image(img_response.content, candidate_hashes)
     except Exception:
-        result = []
+        result = None
     if len(_wordle_result_cache) > 128:
         _wordle_result_cache.clear()
     _wordle_result_cache[cache_key] = result
@@ -1688,6 +1741,27 @@ class Entry(NamedTuple):
     share: str          # the text it was read from, or the squares of a picture
 
 
+def _match_picture(msg, wordle, timestamp_checker, avatar_hashes):
+    """The Entries in a message from the Wordle bot, for the day `wordle`, its
+    Game, was built for.
+
+    The number on a picture says what day it is for, as a typed share's does: a
+    player whose clock is ahead of the server's posts tomorrow's puzzle tonight.
+    A picture whose number can't be read goes by when it was posted.
+    """
+    entries = []
+    for attachment in msg.get('attachments') or ():
+        picture = parse_wordle_attachment(attachment, avatar_hashes)
+        if picture is None:
+            continue
+        on_day = (timestamp_checker(msg['timestamp']) if picture.puzzle is None
+                  else picture.puzzle == wordle.puzzle)
+        if on_day:
+            entries += [Entry('wordle', score, {}, uid, squares)
+                        for uid, score, squares in picture.grids]
+    return entries
+
+
 def match_message(msg, games, timestamp_checker, avatar_hashes=None):
     """Run a single message through all games, including Wordle bot image parsing.
 
@@ -1713,13 +1787,9 @@ def match_message(msg, games, timestamp_checker, avatar_hashes=None):
         return [Entry(game.key, score, metadata, None, content)]
 
     # Wordle bot image parsing -- a separate input path (bot attachments, not text).
-    if (msg['author']['id'] == WORDLE_BOT_ID
-            and msg.get('attachments')
-            and timestamp_checker(timestamp)):
-        for attachment in msg['attachments']:
-            grids = parse_wordle_attachment(attachment, avatar_hashes)
-            if grids:
-                return [Entry('wordle', score, {}, uid, squares) for uid, score, squares in grids]
+    wordle = next((game for game in games if game.key == 'wordle'), None)
+    if wordle and msg['author']['id'] == WORDLE_BOT_ID:
+        return _match_picture(msg, wordle, timestamp_checker, avatar_hashes)
 
     return []
 

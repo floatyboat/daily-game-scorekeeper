@@ -163,7 +163,7 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
     by_key = {g.key: g for g in games}
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
-    pool = build_avatar_pool(session, stream, checker, cfg['guild_id'])
+    pool = build_avatar_pool(session, stream, cfg['guild_id'])
     roster = Roster(session, cfg['guild_id'], stream)
     name = roster.name
 

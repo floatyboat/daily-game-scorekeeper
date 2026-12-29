@@ -31,8 +31,7 @@ load_dotenv()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 
 import store
-from game_parser import (make_timestamp_checker, build_games, points_per_game,
-                         SCORING_PER_GAME)
+from game_parser import build_games, points_per_game, SCORING_PER_GAME
 from people import build_avatar_pool
 from scoreboard import DISCORD_API_BASE, make_session, merged, parse_results, reference_date
 
@@ -93,9 +92,7 @@ def backfill_days(session, cfg, tz, messages, start_dt, through_dt):
         hi = (day_dt + timedelta(days=1 + LATE_GRACE_DAYS)).replace(tzinfo=tz)
         day_msgs = [m for ts, m in stamped if lo <= ts < hi]
         if day_msgs:
-            checker = make_timestamp_checker(day_dt, tz, cfg['hours_after_midnight'],
-                                             cfg['time_window_hours'])
-            pool = build_avatar_pool(session, day_msgs, checker, cfg['guild_id'])
+            pool = build_avatar_pool(session, day_msgs, cfg['guild_id'])
             results, puzzle_numbers, _ = parse_results(
                 day_msgs, day_dt, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
                 keys=store.counted_games(cfg), guild_id=cfg['guild_id'], avatar_hashes=pool,
