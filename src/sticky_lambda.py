@@ -713,6 +713,8 @@ def lambda_handler(event, context):
         started = time.monotonic()
         try:
             summary[gid] = run_guild(cfg)
+            if summary[gid] != PROBE_UNCHANGED:
+                summary[gid] += f', pictures: {settle(_session, cfg)}'
         except Exception as e:
             traceback.print_exc()
             summary[gid] = f'FAILED {type(e).__name__}: {e}'

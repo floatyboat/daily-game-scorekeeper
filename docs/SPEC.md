@@ -1339,8 +1339,10 @@ nothing.
   With the listener asleep, broken, switched off or cut off from Discord, it goes over every
   server itself, and asks again before each one, so that it stops where it is once a listener
   is back. A probe skips the settled ones: it reads one message per scores channel, and stops
-  there if that is still the one the last pass left. The pictures are kept up to date
-  meanwhile, but stay where they are.
+  there if that is still the one the last pass left. It doesn't see an edit to an earlier
+  message, which is how the Wordle app adds a player, or that somebody has posted below a
+  picture. So a server also gets a full pass every ten minutes, which finds the one and puts
+  back the other, even in the middle of a conversation.
 - **The table out of reach.** A listener carries on through an outage and keeps trying, but
   starts no pass until it has extended its watch and read the settings again. So whatever it
   has running is over by the time the watch runs out. The table itself refuses the watch to
