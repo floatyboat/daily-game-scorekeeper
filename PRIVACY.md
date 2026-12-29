@@ -34,9 +34,10 @@ Backups are kept for 35 days, so what has been deleted is gone from those 35 day
 
 - **Your server.** The bot posts results, points and streaks in the channels the server has
   picked, and shows them to anyone there who asks for them. Only you are shown your `/stats`.
-- **The developer**, to run, test and fix the bot. Once a year the developer also makes a
-  recap for each regular player on their own computer, sends it by DM, and then deletes the
-  files.
+- **The developer**, to run, test and fix the bot. Testing a change posts copies of servers'
+  boards in the developer's own Discord channel, and they stay there until you ask for them
+  to go. Once a year the developer also makes a recap for each regular player on their own
+  computer, sends it by DM, and then deletes the files.
 - **Amazon Web Services**, which runs the bot and stores its data, encrypted, in the United
   States.
 - **Discord**, which carries everything the bot reads and posts, under
