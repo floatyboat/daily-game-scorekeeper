@@ -105,7 +105,7 @@ class Watch:
         self.seen = {}          # guild id -> its state_of at the last look
         self.due = {}           # guild id -> when its next pass can start
         self.quiet = {}         # guild id -> when its pictures can go back down
-        self.started = {}       # guild id -> when its last one did
+        self.started = {}       # guild id -> when its last one over the scores did
         self.failed = {}        # guild id -> how many have failed in a row
 
     def want(self, guild_id, after):
@@ -158,11 +158,12 @@ class Watch:
         """Take a server's pass off the list. Returns the event for it, which says
         what of the server to go over: not the pictures while people talk below
         them, and not the scores when that having stopped is all there is."""
-        self.started[guild_id] = now = time.time()
+        now = time.time()
         scores = guild_id in self.due and self.due[guild_id] <= now
         pictures = guild_id not in self.quiet or self.quiet[guild_id] <= now
         if scores:
             del self.due[guild_id]
+            self.started[guild_id] = now
         if pictures:
             self.quiet.pop(guild_id, None)
         return {'guild_id': guild_id, 'scores': scores, 'pictures': pictures}
