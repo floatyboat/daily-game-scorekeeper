@@ -590,6 +590,31 @@ def log_pass(guild_id, result, started):
         print(f'guild {guild_id}: {result} ({time.monotonic() - started:.1f}s)')
 
 
+def test_config(event):
+    """What a test event runs on: the test channel, or the event's channel_id,
+    under a default config with any fields in the event on top.
+
+    The channel is in a real server all the same, whose streaks a pass reads by
+    guild_id. If that server is set up, the day goes by its clock as well: by the
+    default one, UTC, an American evening's results are for a day already over.
+    """
+    channel = (event.get('channel_id') or event.get(store.BOARD_CHANNEL)
+               or os.getenv('TEST_CHANNEL_ID'))
+    guild_id = channel and safe_guild_id(_session, channel)
+    cfg = store.default_config(guild_id)
+    try:
+        home = guild_id and store.get_config(guild_id)
+    except Exception as e:
+        print(f'store: config read failed, going by UTC -- {type(e).__name__}: {e}')
+        home = None
+    if home:
+        cfg['timezone'] = home['timezone']
+        cfg['hours_after_midnight'] = home['hours_after_midnight']
+    cfg.update({k: v for k, v in event.items() if k in store.CONFIG_DEFAULTS})
+    cfg[store.BOARD_CHANNEL] = channel
+    return cfg
+
+
 def lambda_handler(event, context):
     """Settle the sticky and update the live scores: for one guild, when the
     listener (listener_lambda) has heard something there, or for every guild
@@ -612,17 +637,11 @@ def lambda_handler(event, context):
     event = event if isinstance(event, dict) else {}
 
     if 'test' in event:
-        cfg = store.default_config()
-        cfg.update({k: v for k, v in event.items() if k in store.CONFIG_DEFAULTS})
-        board = store.BOARD_CHANNEL
-        cfg[board] = event.get('channel_id') or cfg[board] or os.getenv('TEST_CHANNEL_ID')
-        if not cfg[board]:
+        cfg = test_config(event)
+        if not cfg[store.BOARD_CHANNEL]:
             return {'statusCode': 400,
                     'body': json.dumps('test mode needs channel_id in the event '
                                        'or TEST_CHANNEL_ID in the env')}
-        # A default config has no guild_id; resolve it from the test channel so
-        # run_guild reads it off cfg exactly as it does for a stored config.
-        cfg['guild_id'] = safe_guild_id(_session, cfg[board])
         result = run_guild(cfg, force=True)
         return {'statusCode': 200, 'body': json.dumps(f'Sticky (test): {result}')}
 

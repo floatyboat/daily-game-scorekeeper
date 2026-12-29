@@ -299,21 +299,44 @@ def lambda_handler(event, context):
     return {'statusCode': 200, 'body': json.dumps(ended)}
 
 
-if __name__ == '__main__':
-    # A local run listens for real, until Ctrl-C, but only says which passes it
-    # would start. It never goes on watch, so the one that is carries on.
+def listen_here():
+    """A local run, until Ctrl-C: listens for real, and keeps the test channel live by
+    running its passes here, in the sticky lambda's test mode. For the servers it
+    only says when a pass would start. It never goes on watch, so the deployed
+    listener carries on as it was."""
+    import sticky_lambda    # only here: the listener's own zip leaves it out
+
+    def say(text):
+        print(f'{datetime.now():%H:%M:%S} {text}', flush=True)
+
+    test = sticky_lambda.test_config({})
     watch, look = Watch(), Every(LOOK_EVERY)
     with Line(DISCORD_BOT_TOKEN) as line:
-        try:
-            while True:
-                event = line.next(timeout=0.5)
-                if event:
-                    print(event[0], event[1].get('channel_id', ''))
-                    watch.hear(*event)
-                if look():
-                    watch.look(store.all_configs())
-                for guild_id in watch.ready({}):
-                    watch.start(guild_id)
-                    print(f'guild {guild_id}: a pass would start now')
-        except KeyboardInterrupt:
-            pass
+        while True:
+            name, message = line.next(timeout=0.5) or (None, None)
+            if name == 'READY':
+                say('listening')
+                watch.forget()
+                look.now()
+            elif name:
+                say(f"heard {name} in {message.get('channel_id')}")
+                watch.hear(name, message)
+            if line.up and look():
+                watch.look([*store.all_configs(), test])
+            for guild_id in watch.ready({}):
+                watch.start(guild_id)
+                if guild_id != test['guild_id']:
+                    say(f'guild {guild_id}: a pass would start now')
+                    continue
+                try:
+                    say(f'test channel: {sticky_lambda.run_guild(test, force=True)}')
+                    watch.finish(guild_id, None)
+                except Exception as e:
+                    watch.finish(guild_id, e)
+
+
+if __name__ == '__main__':
+    try:
+        listen_here()
+    except KeyboardInterrupt:
+        pass

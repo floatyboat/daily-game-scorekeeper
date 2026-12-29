@@ -397,12 +397,14 @@ instead of the next cold start. The listener draws nothing and needs only `reque
 dotenv run -- python3 src/lambda_function.py       # test-mode scoreboard
 dotenv run -- python3 src/lambda_function.py tests/events/daily/leaderboard_test.json
 dotenv run -- python3 src/interaction_lambda.py    # replay an interaction fixture
-dotenv run -- python3 src/listener_lambda.py       # print the passes it would start, until Ctrl-C
+dotenv run -- python3 src/listener_lambda.py       # keep the test channel live, until Ctrl-C
 dotenv run -- python3 tools/infra_setup.py --plan  # should report no drift
 ```
 
 A local run of `lambda_function.py` is always test mode: it posts to `TEST_CHANNEL_ID`,
-never pins, and never advances the "already posted today" marker. `interaction_lambda.py`
+never pins, and never advances the "already posted today" marker. One of
+`listener_lambda.py` listens for real, but only goes over the test channel: post a result
+there, and the sticky and the reactions follow within seconds. `interaction_lambda.py`
 replays `tests/events/interaction/interaction_sticky_scores.json` by default; pass
 another fixture path as an argument. In the server, `/setup` should show the
 configuration you just wrote.

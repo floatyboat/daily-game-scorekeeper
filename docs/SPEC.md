@@ -1334,10 +1334,12 @@ result by seconds, and a server where nothing happens costs next to nothing.
   channel it was just moved out of.
 - **Test mode is event-driven.** `{'test': true}` on the daily posts every guild's board to
   the test channel (`test_channel_id` in the event overrides the `TEST_CHANNEL_ID` env;
-  `guild_id` filters); on the sticky it runs the test channel under a default config, with
-  any config field overridable straight from the event. `{'test': true, 'leaderboard': true}`
-  posts every guild's leaderboard instead, whether or not it has a channel for one. On the
-  listener it connects to Discord and hangs up again, starting no passes.
+  `guild_id` filters); on the sticky it runs the test channel under a default config, by the
+  clock of the server it is in, with any config field overridable straight from the event.
+  `{'test': true, 'leaderboard': true}` posts every guild's leaderboard instead, whether or
+  not it has a channel for one. On the listener it connects to Discord and hangs up again,
+  starting no passes; run locally, the listener stays connected and starts the test channel's
+  alone, right there, in the sticky's test mode (`listener_lambda.listen_here`).
 - **Test mode never writes.** It reads the real table and parses the real scores channels, so
   the board it renders is exactly the live one, but no `DAY#` archive, aggregate, rotation or
   `last_posted_day` is touched. `write_day`'s `put_item` is unconditional, so a test parse
