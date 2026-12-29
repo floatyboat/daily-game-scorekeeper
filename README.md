@@ -301,15 +301,16 @@ and `/setup`.
 | Function | Module | Trigger | Role |
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Posts + pins yesterday's scoreboard, folds streaks, updates the leaderboard |
-| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next | Stays connected to Discord, and starts the sticky lambda when somebody posts |
+| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next | Stays connected to Discord while people are playing, and starts the sticky lambda when somebody posts |
 | `daily-game-sticky` | `src/sticky_lambda.py` | The listener; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for when there is none | Keeps the "Now Playing" sticky at the channel bottom and the live scores up to date |
 | `daily-game-play` | `src/interaction_lambda.py` | Public Function URL | Slash commands and buttons |
 
 Plus one DynamoDB table (`daily-game-tracker`, provisioned 5/5), an IAM role and policy
 per function, 30-day log retention, and the interaction lambda's Function URL. All in
 `us-east-1`, all inside the AWS always-free tier. Most of that goes to the listener, which
-never stops: 335,000 of the 400,000 free GB-seconds a month, so a second bot in the same
-account, or dozens of busy servers, would start to cost. Full design:
+takes 335,000 of the 400,000 free GB-seconds a month if it never stops. It sleeps once nobody
+has posted a result for two hours, but the more servers play the less it does, so a second
+bot in the same account, or dozens of busy servers, could start to cost. Full design:
 [`docs/SPEC.md`](docs/SPEC.md).
 
 The daily rule is **hourly**, not daily — the handler decides who is due on each tick, so
@@ -353,7 +354,8 @@ MINIMUM_STREAK=3             # optional: shortest streak that renders, and sorts
 ```
 
 That is the complete list — these are global identity only. **Per-server settings live
-only in the table; there is no environment fallback for them.**
+only in the table; there is no environment fallback for them.** The listener has a few more
+variables, all optional: see [Tuning the listener](#tuning-the-listener-optional).
 
 ## 2. Build the stack with `infra_setup`
 
@@ -436,6 +438,31 @@ Every click and command the bot serves prints one JSON line to the interaction l
 log group (`/aws/lambda/daily-game-play`), so CloudWatch Logs Insights can show who uses
 what — `filter event = "interaction" | stats count() by name, username`. That is the
 bot's only usage record; the scheduled lambdas keep none.
+
+## Tuning the listener (optional)
+
+When the listener sleeps, how soon it acts and how often it checks on things are environment
+variables, so changing them takes no deploy. Set them on `daily-game-listener` in the Lambda
+console, under **Configuration**, **Environment variables**. The next listener to start goes
+by them, ten minutes later at most, and deploys leave them as they are. A pass, below, is one
+run of the sticky lambda over one server.
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `LISTENER_SLEEP_AFTER_HOURS` | 2 | Hours without a result in any server before it sleeps. Fewer cost less, but leave more results waiting for the sticky lambda's next round, up to a minute. At 0 it never wakes up, and at a few thousand it never sleeps |
+| `LISTENER_QUICK` | 2 | Seconds from somebody's post to the pass over their server |
+| `LISTENER_SLOW` | 60 | Seconds from a bot's post, mostly this bot's own, to the same |
+| `LISTENER_APART` | 10 | Fewest seconds from one pass over a server to the next |
+| `LISTENER_LULL` | 15 | Seconds of quiet below a picture before it goes back to the bottom of its channel |
+| `LISTENER_PASSES` | 3 | Most passes at once. A new AWS account runs ten lambdas at a time, and clicks need some of those |
+| `LISTENER_LOOK_EVERY` | 30 | Seconds between looks at the servers' settings, so how long a change in `/setup` can take to show |
+| `LISTENER_GLANCE_EVERY` | 3 | Seconds between checks for the next listener, so how long the two can overlap |
+| `LISTENER_RETRY` | 60 | Seconds until a pass that failed gets another, doubling each time it fails again |
+| `LISTENER_LONGEST_RETRY` | 3600 | The most seconds that doubles to |
+
+The hours can have decimals, and the rest are whole numbers. Anything else keeps the listener
+from starting, and the sticky lambda's own schedule does the rounds once a minute until it's
+put right.
 
 ## Seeding streak history (optional)
 

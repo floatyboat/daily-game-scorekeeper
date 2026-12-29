@@ -2,11 +2,15 @@
 over the server it was posted in, so the sticky, the reactions and the live scores
 keep up with the channel instead of with a clock.
 
-Somebody has to be on the line around the clock, and a Lambda gets fifteen minutes.
-So a new listener starts every ten, and once it is on the line itself it takes over
-from the one before, which runs until then. The table says who is on watch
-(store.get_watch): only that one starts passes, so that no server gets two at once,
-and while there is none, the sticky lambda's own schedule does the rounds.
+A Lambda gets fifteen minutes. So a new listener starts every ten, and once it is on
+the line itself it takes over from the one before, which runs until then. The table
+says who is on watch (store.get_watch): only that one starts passes, so that no server
+gets two at once, and while there is none, the sticky lambda's own schedule does the
+rounds.
+
+Being on the line costs the same whether anybody plays or not. So when nobody has for
+a while (SLEEP_AFTER), the listener leaves the servers to those rounds, and the ones
+after it don't start listening until a round has come across another result.
 
 What starts a pass (Watch):
 
@@ -39,24 +43,46 @@ from scoreboard import FLAG_SUPPRESS_EMBEDS
 DISCORD_BOT_TOKEN = os.getenv('DISCORD_BOT_TOKEN')
 STICKY_FUNCTION = 'daily-game-sticky'
 
+
+def setting(name, default, kind=int):
+    """A number that can be changed on the function itself, as an environment variable:
+    the next listener to start goes by it, and no deploy is needed."""
+    return kind(os.getenv(name) or default)
+
+
 # When a server's pass starts, in seconds: how long after somebody posts, which
 # gives Discord time to add the link preview the pass strips; how long after the
 # bot does; and how long after the pass before it, however busy the channel is.
-QUICK, SLOW, APART = 2, 60, 10
+QUICK = setting('LISTENER_QUICK', 2)
+SLOW = setting('LISTENER_SLOW', 60)
+APART = setting('LISTENER_APART', 10)
 
 # How long the talk below a picture has to have stopped before the picture goes back
 # to the bottom of its channel, so that it doesn't jump about in the middle of it.
-LULL = 15
+LULL = setting('LISTENER_LULL', 15)
 
 # How long after a pass that failed the server gets another, doubling each time
 # it fails again, up to an hour: the new hour starts one anyway.
-RETRY, LONGEST_RETRY = 60, 3600
+RETRY = setting('LISTENER_RETRY', 60)
+LONGEST_RETRY = setting('LISTENER_LONGEST_RETRY', 3600)
 
-PASSES = 3              # at once; the account runs ten lambdas at most, clicks included
-LOOK_EVERY = 30         # seconds between looks at the servers' settings
-WATCH_FOR = 90          # seconds on watch a look is good for: three of them
-GLANCE_EVERY = 3        # seconds between glances at who the newest listener is
-LAST_CALL = 60          # seconds kept back for the last passes, which take up to 55
+# Passes at once. The account runs ten lambdas at most, clicks included.
+PASSES = setting('LISTENER_PASSES', 3)
+
+# Seconds between looks at the servers' settings, and between glances at who the
+# newest listener is.
+LOOK_EVERY = setting('LISTENER_LOOK_EVERY', 30)
+GLANCE_EVERY = setting('LISTENER_GLANCE_EVERY', 3)
+
+# How long nobody has to have posted a result, in any server, before it sleeps.
+SLEEP_AFTER = setting('LISTENER_SLEEP_AFTER_HOURS', 2, float) * 3600
+
+# Not settings, because a server could get two passes at once if these were off. A pass
+# takes up to 55 seconds, which is the sticky lambda's own time limit, and can start
+# right up to the next look. The watch has to outlast that one.
+LAST_CALL = 60                      # seconds kept back for the last passes
+WATCH_FOR = LOOK_EVERY + LAST_CALL  # seconds on watch a look is good for
+REST = 10                           # seconds the schedule gets to finish its last pass
 
 # The sticky lambda's own time limit is the timeout here. A call is never repeated:
 # one that went unanswered may still be running.
@@ -218,6 +244,12 @@ def run_pass(event):
         raise RuntimeError(answer['Payload'].read().decode()[:500])
 
 
+def time_to_sleep(on_record):
+    """Whether the last result on record (store.get_watch) is so long ago that the
+    sticky lambda's schedule can do the rounds."""
+    return on_record.get('played_at', 0) < time.time() - SLEEP_AFTER
+
+
 def check_can_run():
     """Raise unless run_pass is allowed to do what it does. A listener that went on
     watch without that would keep the sticky lambda's schedule from doing the
@@ -227,7 +259,7 @@ def check_can_run():
 
 class Listener:
     """One listener: on the line from its first moments, and on watch from when the
-    one before hands over until the one after asks it to."""
+    one before hands over until the one after asks it to, or it is time to sleep."""
 
     def __init__(self, line, pool):
         self.line, self.pool = line, pool
@@ -240,7 +272,7 @@ class Listener:
         self.glance, self.look = Every(GLANCE_EVERY), Every(LOOK_EVERY)
 
     def listen(self, until):
-        """Carry on until relieved, or until `until`. Returns how it ended."""
+        """Carry on until relieved or asleep, or until `until`. Returns how it ended."""
         while time.time() < until:
             event = self.line.next(timeout=0.5)
             if event:
@@ -278,6 +310,9 @@ class Listener:
             on_record = store.get_watch()
             if on_record['newest'] != self.id:
                 return self.hand_over(on_record['newest'])
+            # A pass still running may be the one that puts another result on record.
+            if time_to_sleep(on_record) and not self.passes:
+                return self.go_to_sleep(on_record)
             if not self.on_watch:
                 self.take_over(on_record)
         if self.on_watch:
@@ -312,6 +347,12 @@ class Listener:
                                   self.watch.notes(heard_until) if self.line.up else None)
         return f'left the watch to {newest[:8]}'
 
+    def go_to_sleep(self, on_record):
+        """Give up the watch, if it is this one's, with nobody to take it."""
+        if on_record.get('holder') == self.id:
+            store.keep_watch(self.id, 0)
+        return 'went to sleep'
+
     def collect_passes(self):
         for guild_id in [g for g, done in self.passes.items() if done.done()]:
             self.watch.finish(guild_id, self.passes.pop(guild_id).exception())
@@ -321,7 +362,7 @@ class Listener:
             if store.keep_watch(self.id, WATCH_FOR):
                 # Nobody was on watch, so the sticky lambda's schedule may be in the
                 # middle of a pass. It stops after that one.
-                self.rest_until = time.time() + APART
+                self.rest_until = time.time() + REST
             self.watch.look(store.all_configs())
         if time.time() < self.rest_until:
             return
@@ -342,10 +383,12 @@ def rehearse(seconds=30):
 
 
 def lambda_handler(event, context):
-    """One listener, from the schedule. {'test': true} rehearses one instead: the
-    deploy workflow's check that the code, the token and the permission to start
-    a pass are all in order."""
+    """One listener, from the schedule, while there is somebody to listen for.
+    {'test': true} rehearses one instead: the deploy workflow's check that the code,
+    the token and the permission to start a pass are all in order."""
     until = time.time() + context.get_remaining_time_in_millis() / 1000 - LAST_CALL
+    if 'test' not in event and time_to_sleep(store.get_watch()):
+        return {'statusCode': 200, 'body': json.dumps('nobody is playing')}
     check_can_run()
     if 'test' in event:
         worked, said = rehearse()

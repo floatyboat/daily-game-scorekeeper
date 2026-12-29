@@ -514,6 +514,16 @@ def run_live_scores(so_far, board, force):
     return 'live scores: posted'
 
 
+def note_played(posts):
+    """Put on record when the last of a day's results came in, which is what the
+    listener sleeps and wakes by. posts is every scoreboard.Posted the pass matched.
+    An edit counts too: the Wordle app adds players to a message already there."""
+    if posts:
+        store.record_played(max(
+            datetime.fromisoformat(post.msg.get('edited_timestamp') or post.msg['timestamp'])
+            for post in posts).timestamp())
+
+
 def run_guild(cfg, force=False, changed=False):
     """One guild's pass: read today so far across its scores channels, once, for
     whichever it has of the sticky, with all that rides on its pass, and the
@@ -543,8 +553,8 @@ def run_guild(cfg, force=False, changed=False):
     # It looks back exactly as far as the pass did (fetch_day), or a channel
     # nobody has posted in for days would look new to it every minute.
     # Bounded by PROBE_MAX_AGE so what a head probe can't see (an edit or
-    # deletion of an older message, a changed avatar) still heals within
-    # minutes rather than waiting on the next new message.
+    # deletion of an older message, a changed avatar, a post below a picture)
+    # still heals within minutes rather than waiting on the next new message.
     gid = cfg['guild_id']
     today_day = store.day_str(today)
     fingerprint = f'{today_day} {store.settings_text(cfg)}'
@@ -576,6 +586,8 @@ def run_guild(cfg, force=False, changed=False):
             traceback.print_exc()
             notes.append(f'live scores FAILED {type(e).__name__}: {e}')
             failed = True
+    if not force:
+        note_played(so_far.parse.posts)
     if not force and action in ('unchanged', 'no sticky'):
         # 'unchanged' guarantees the sticky's channel ends on the single,
         # settled sticky.
@@ -701,6 +713,8 @@ def lambda_handler(event, context):
         started = time.monotonic()
         try:
             summary[gid] = run_guild(cfg)
+            if summary[gid] != PROBE_UNCHANGED:
+                summary[gid] += f', pictures: {settle(_session, cfg)}'
         except Exception as e:
             traceback.print_exc()
             summary[gid] = f'FAILED {type(e).__name__}: {e}'
