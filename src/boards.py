@@ -57,7 +57,10 @@ class Board:
 
     @cached_property
     def players(self):
-        """Whoever played, most points first."""
+        """Whoever played, in the order the picture has them: most points first, or
+        where all there is to show is one game, the best result first."""
+        if self.only_game in self.day.games:
+            return [r.uid for r in _ranked(self, self.only_game)]
         return sorted(self.day.players, key=lambda u: (-self.day.totals.get(u, 0), self.name(u)))
 
     @cached_property

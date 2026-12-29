@@ -92,8 +92,8 @@ def _people(board, uids):
 
 
 def names_line(board):
-    """A mention of everyone on the board, in the order of its columns, to go under
-    its picture, which can't ping anybody."""
+    """A mention of everyone on the board, in the order its picture has them, to go
+    under it, since a picture can't ping anybody."""
     return ' '.join(f'<@{uid}>' for uid in board.players)
 
 
