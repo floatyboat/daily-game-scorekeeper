@@ -972,9 +972,9 @@ retroactively.
 - **A day's board is a picture** (see Pictures), from its first result on: the posted
   board, the Scores button and the live scores channel all draw the same page
   (`ServerDay.board`, `boards.drawn`). Under the posted one goes a line of names
-  (`pictures.names_line`), since a picture pings nobody: the podium behind its medals, then
-  everyone else who played. A picture holds no links either, so under the Scores button's
-  go buttons to play the games on it (`pictures.play_buttons`), in the order of its rows.
+  (`pictures.names_line`), since a picture pings nobody: everyone on it, in the order of its
+  columns. A picture holds no links either, so under the Scores button's go buttons to play
+  the games on it (`pictures.play_buttons`), in the order of its rows.
 - **Over the posted board is who won the day** (`pictures.headline`):
   `👑 Ana won Monday. 3 in a row!`, or on the day the crown changes hands,
   `👑 Ana won Monday, dethroning Ben!`. The run is the one the sticky's champion has, off

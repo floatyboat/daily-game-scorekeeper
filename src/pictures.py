@@ -19,7 +19,7 @@ from scoreboard import (
     DISCORD_API_BASE, FLAG_IS_COMPONENTS_V2, FLAG_SUPPRESS_NOTIFICATIONS, MAX_MESSAGE_LENGTH,
     MAX_PLAY_GAMES, SCOREBOARD_FILE, Picture, button_rows, gallery, listing, posted_picture, send,
 )
-from stats import Window, place
+from stats import Window
 from stats_card import stats_card
 
 LIVE_FILE, TOP_SCORES_FILE, LEADERBOARD_FILE, STATS_FILE = (
@@ -92,14 +92,9 @@ def _people(board, uids):
 
 
 def names_line(board):
-    """A mention of everyone on the board, to go under its picture, which can't
-    ping anybody: the podium in its medals, then the rest."""
-    totals = board.day.totals
-    places = {uid: place(totals[uid], totals.values()) for uid in board.players if totals.get(uid)}
-    podium = [' '.join([medal, *(f'<@{uid}>' for uid, spot in places.items() if spot == n)])
-              for n, medal in enumerate(MEDALS, 1) if n in places.values()]
-    rest = [f'<@{uid}>' for uid in board.players if places.get(uid, len(MEDALS) + 1) > len(MEDALS)]
-    return '\n'.join(filter(None, ['  '.join(podium), ' '.join(rest)]))
+    """A mention of everyone on the board, in the order of its columns, to go under
+    its picture, which can't ping anybody."""
+    return ' '.join(f'<@{uid}>' for uid in board.players)
 
 
 def named(posted):
