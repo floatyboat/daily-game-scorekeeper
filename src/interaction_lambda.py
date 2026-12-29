@@ -995,8 +995,13 @@ def handle_settings_press(body, guild_id, user_id):
         return panel_reply(settings_page.confirm(), update=True)
     if pressed in (settings_page.PINGS_ON, settings_page.PINGS_OFF):
         cfg = store.set_last_call_pings(guild_id, user_id, pressed == settings_page.PINGS_ON)
-    elif pressed == settings_page.DELETE:
+    elif pressed == settings_page.DELETE_HERE:
         cfg = store.opt_out(guild_id, user_id)
+    elif pressed == settings_page.DELETE_EVERYWHERE:
+        for other in store.all_configs():
+            store.opt_out(other['guild_id'], user_id)
+        # This one last, for its page, and because nobody may have set it up.
+        cfg, status = store.opt_out(guild_id, user_id), settings_page.DELETED_EVERYWHERE
     elif pressed == settings_page.COUNT_AGAIN:
         cfg = store.opt_in(guild_id, user_id)
         if user_id not in cfg['opted_out']:

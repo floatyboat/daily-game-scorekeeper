@@ -17,7 +17,8 @@ CUSTOM_ID_PREFIX = 'settings_'
 PINGS_ON = 'settings_pings_on'
 PINGS_OFF = 'settings_pings_off'
 ASK_DELETE = 'settings_ask_delete'   # the button on the page, which asks first
-DELETE = 'settings_delete'           # the one under that question
+DELETE_HERE = 'settings_delete_here'                # the two under that question
+DELETE_EVERYWHERE = 'settings_delete_everywhere'
 COUNT_AGAIN = 'settings_count_again'
 BACK = 'settings_back'
 
@@ -26,6 +27,7 @@ PRIVACY_URL = f'{POLICIES}/PRIVACY.md'
 TERMS_URL = f'{POLICIES}/TERMS.md'
 
 COUNTED_AGAIN = "✅ You're counted again, starting with today's results."
+DELETED_EVERYWHERE = '✅ Your data is being deleted in every server that has this bot.'
 
 
 def _text(*lines):
@@ -107,7 +109,8 @@ def page(cfg, user_id, status=None):
 
 
 def confirm():
-    """What deleting does, and whether they mean it, in place of the page."""
+    """What deleting does, and whether they mean it, in place of the page. Everywhere is
+    how somebody reaches a server they have left, where they can't open this."""
     return _page(
         _text('### \U0001F5D1\uFE0F Delete your data?',
               'This deletes everything kept about you in this server: your results, your '
@@ -117,7 +120,12 @@ def confirm():
               'come back to `/settings` and ask to be counted again, and then you start '
               'from zero.',
               '',
+              '**Delete everywhere** does the same in every server that has this bot, '
+              "including any you've left.",
+              '',
               '-# Boards already posted in the channel stay as they are, and so do your own '
               'messages.'),
-        _buttons({'type': 2, 'style': 4, 'label': 'Delete my data', 'custom_id': DELETE},
+        _buttons({'type': 2, 'style': 4, 'label': 'Delete here', 'custom_id': DELETE_HERE},
+                 {'type': 2, 'style': 4, 'label': 'Delete everywhere',
+                  'custom_id': DELETE_EVERYWHERE},
                  {'type': 2, 'style': 2, 'label': 'Cancel', 'custom_id': BACK}))
