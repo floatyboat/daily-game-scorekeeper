@@ -469,8 +469,9 @@ CONFIG_FIELDS = [
 
     # The message each picture channel keeps its picture in: the channel it is
     # in, its id, and a key for what it shows (pictures.keep_posted). Written by
-    # the one pass that keeps it, the sticky lambda's for the live scores and
-    # the daily lambda's for the leaderboard.
+    # the pass that keeps it up to date, the sticky lambda's for the live scores
+    # and the daily lambda's for the leaderboard, and by the sticky lambda's when
+    # it moves either one back to the bottom (pictures.settle).
     ConfigField('live_message'),
     ConfigField('leaderboard_message'),
 

@@ -1106,7 +1106,8 @@ into a PNG by resvg, one small wheel and no browser.
   itself, faces included, and for the leaderboard the day it runs through. The message
   follows its setting: a new channel moves it, clearing the channel deletes it, and one
   somebody has deleted comes back with the next update. The record is swapped with a
-  conditional write, so of two runs that both post, the later one takes its own back down.
+  conditional write, so of two runs that both post, the later one takes its own back down
+  and leaves the update to the next run.
   Until a day's first result the live scores show the last board posted, copied out of its
   message.
 - **Back to the bottom** (`pictures.settle`). A message can't move, so once somebody has
