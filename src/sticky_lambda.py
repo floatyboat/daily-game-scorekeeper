@@ -603,8 +603,9 @@ def test_config(event):
     under a default config with any fields in the event on top.
 
     The channel is in a real server all the same, whose streaks a pass reads by
-    guild_id. If that server is set up, the day goes by its clock as well: by the
-    default one, UTC, an American evening's results are for a day already over.
+    guild_id. If that server is set up, the day goes by its clock as well, and
+    whoever has opted out there isn't counted: by the default clock, UTC, an
+    American evening's results are for a day already over.
     """
     channel = (event.get('channel_id') or event.get(store.BOARD_CHANNEL)
                or os.getenv('TEST_CHANNEL_ID'))
@@ -616,8 +617,7 @@ def test_config(event):
         print(f'store: config read failed, going by UTC -- {type(e).__name__}: {e}')
         home = None
     if home:
-        cfg['timezone'] = home['timezone']
-        cfg['hours_after_midnight'] = home['hours_after_midnight']
+        cfg.update({name: home[name] for name in ('timezone', 'hours_after_midnight', 'opted_out')})
     cfg.update({k: v for k, v in event.items() if k in store.CONFIG_DEFAULTS})
     cfg[store.BOARD_CHANNEL] = channel
     return cfg

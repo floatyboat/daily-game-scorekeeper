@@ -125,6 +125,7 @@ class Watch:
                 self.want(guild_id, 0)
         self.seen = seen
         self.due = {guild_id: at for guild_id, at in self.due.items() if guild_id in live}
+        self.failed = {guild_id: n for guild_id, n in self.failed.items() if guild_id in live}
         while self.early:
             self.hear(*self.early.pop(0))
 
