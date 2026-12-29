@@ -3,7 +3,7 @@ import os
 import sys
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import requests
@@ -329,10 +329,11 @@ def reconcile_membership():
     rather than per-guild errors, which cannot tell a kick from a deleted
     channel.
 
-    Nothing is deleted. A marked guild is simply skipped by every lambda that
+    Nothing is deleted here. A marked guild is simply skipped by every lambda that
     goes over them all, which is what stops a departed server costing Discord
-    calls every hour; its days, streaks and settings stay put, so a re-add
-    resumes instead of starting over, and clears the mark on the next hour.
+    calls every hour; its days, streaks and settings stay put for KEPT_ONCE_GONE,
+    so a re-add within that time resumes instead of starting over, and clears the
+    mark on the next hour.
     """
     present = fetch_bot_guild_ids(_session)
     if not present:
@@ -689,6 +690,47 @@ def leaderboard_tick(cfg, is_test, test_channel_id):
     return f'TEST: posted the leaderboard through {end} to {test_channel_id}'
 
 
+# --- Erasing ----------------------------------------------------------------------
+# What a player asks for on /settings, and what PRIVACY.md promises everyone in a
+# server that has removed the bot. It is the tick's last stage because the table can
+# only write so much an hour: an archive is a write for every day in it, and the boards
+# come first. A run that is cut short leaves the rest to the next hour's.
+
+# How long a server's data waits for the bot to be added back, as PRIVACY.md says.
+KEPT_ONCE_GONE = timedelta(days=30)
+
+
+def erase_players(cfg):
+    """Erase everyone in a server who has asked to be (store.opt_out)."""
+    for user_id in cfg['to_erase']:
+        store.erase_player(cfg['guild_id'], user_id)
+    return f"erased {len(cfg['to_erase'])} player(s) who asked"
+
+
+def erase_server(cfg):
+    """Erase everything about a server that has been without the bot for too long."""
+    store.erase_guild(cfg['guild_id'])
+    return f"erased: the bot has been gone since {cfg['missing_since']}"
+
+
+def erase_due(configs, gone):
+    """Erase what is due in any of `configs`, the servers without the bot included. gone
+    holds the ids of those the bot is known to be out of as of this tick, not from an
+    older mark: one that has just been added back must not lose everything. One server
+    an hour, the longest gone first, so that several falling due together don't use up
+    what the table can write."""
+    for cfg in configs:
+        if cfg['to_erase']:
+            did, _ = attempt('erasing players', erase_players, cfg)
+            print(f"guild {cfg['guild_id']}: {did}")
+    cutoff = datetime.now(timezone.utc) - KEPT_ONCE_GONE
+    overdue = [cfg for cfg in configs if cfg['guild_id'] in gone and cfg['missing_since']
+               and datetime.fromisoformat(cfg['missing_since']) < cutoff]
+    for cfg in sorted(overdue, key=lambda c: c['missing_since'])[:1]:
+        did, _ = attempt('erasing server', erase_server, cfg)
+        print(f"guild {cfg['guild_id']}: {did}")
+
+
 def attempt(name, stage, *args):
     """(what one stage of a guild's tick did, what stopped it or None). Each
     stands in its own right: a failed board must not cost the hour its
@@ -703,7 +745,8 @@ def attempt(name, stage, *args):
 def lambda_handler(event, context):
     """Hourly tick: for every guild, post the daily scoreboard if it is due,
     draw today's rotation if the day has rolled over, post what the commentary
-    has to say this hour, and bring the leaderboard up to date.
+    has to say this hour, and bring the leaderboard up to date. Then erase whatever
+    is due to be.
 
     One rule per stage rather than one schedule per guild: the tick fires every
     hour and each guild's own timezone, day-start hour and post hour decide what
@@ -751,16 +794,15 @@ def lambda_handler(event, context):
     # reconcile gets its own guard, like the stages below: a Discord
     # hiccup here must not cost the hour its boards. When it cannot run -- a
     # test run, or a failed call -- the stored marks stand in for it.
-    stored_marks = {c['guild_id'] for c in configs if c['missing_since']}
-    if is_test:
-        absent = stored_marks
-    else:
+    absent = {c['guild_id'] for c in configs if c['missing_since']}
+    known_gone = set()
+    if not is_test:
         try:
-            absent = reconcile_membership()
+            absent = known_gone = reconcile_membership()
         except Exception as e:
             traceback.print_exc()
             print(f'membership reconcile FAILED {type(e).__name__}: {e}')
-            absent = stored_marks
+    every_config = configs
     configs = [c for c in configs if c['guild_id'] not in absent]
 
     commentary_mode = event.get('commentary') if is_test else None
@@ -787,6 +829,9 @@ def lambda_handler(event, context):
             parts.append(did)
         summary[gid] = '; '.join(parts)
         print(f'guild {gid}: {summary[gid]}')
+
+    if not is_test:
+        erase_due(every_config, known_gone)
 
     if not summary:
         summary = 'no guilds configured'

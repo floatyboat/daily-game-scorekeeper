@@ -14,7 +14,7 @@ from game_parser import (
 )
 from scoreboard import (
     DISCORD_API_BASE, FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS,
-    make_session, fetch_messages, fetch_channels, fetch_day, merged, reference_date,
+    make_session, fetch_messages, fetch_day, merged, reference_date,
     is_scoreboard_message, is_sticky_message, is_wordle_recap, safe_guild_id,
     guild_aggs, send_commentary,
     GAMES_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID, STICKY_HEADING,
@@ -275,8 +275,8 @@ def crown_line(holders):
 def current_crown(cfg, today_day):
     """[(uid, boards in a row)] for the champion line, or [] for no line: the
     setting is off, the board is paused so nobody is being crowned (the rule
-    that drops the Yesterday link too), or the store can't say -- fail-open,
-    like the streak flair."""
+    that drops the Yesterday link too), whoever has it has opted out since, or
+    the store can't say -- fail-open, like the streak flair."""
     if not (cfg['sticky_crown'] and cfg['daily_enabled'] and cfg['guild_id']):
         return []
     try:
@@ -284,7 +284,8 @@ def current_crown(cfg, today_day):
     except Exception as e:
         print(f'store: crown read failed, rendering without it -- {type(e).__name__}: {e}')
         return []
-    return store.display_crown(item, cfg['last_posted_day'], today_day)
+    holders = store.display_crown(item, cfg['last_posted_day'], today_day)
+    return [(uid, run) for uid, run in holders if uid not in cfg['opted_out']]
 
 
 def build_sticky_content(results, server_streak=0, crown=()):
@@ -503,7 +504,8 @@ def run_live_scores(so_far, board, force):
     Test runs post the picture and record nothing. Returns a note."""
     cfg = so_far.cfg
     channel = cfg[store.LIVE_CHANNEL]
-    showing = live_scores(_session, so_far.board(), so_far.roster, board) if channel else None
+    showing = live_scores(_session, so_far.board(), so_far.roster, board,
+                          cfg['opted_out']) if channel else None
     if not force:
         return f'live scores: {keep_posted(_session, cfg, store.LIVE_CHANNEL, showing)}'
     if showing is None:
@@ -538,6 +540,8 @@ def run_guild(cfg, force=False, changed=False):
     # left there" -- the settled sticky, in the sticky's own -- also proves the
     # parse could not have changed: no new plays, same window, same games. So
     # the full fetches, the regex pass, and the streak read are all skipped.
+    # It looks back exactly as far as the pass did (fetch_day), or a channel
+    # nobody has posted in for days would look new to it every minute.
     # Bounded by PROBE_MAX_AGE so what a head probe can't see (an edit or
     # deletion of an older message, a changed avatar) still heals within
     # minutes rather than waiting on the next new message.
@@ -547,7 +551,8 @@ def run_guild(cfg, force=False, changed=False):
     state = None if force or changed else _probe_state.get(gid)
     if state and state['fingerprint'] == fingerprint \
             and state['expires'] > time.monotonic() \
-            and newest_ids(fetch_channels(_session, channels, limit=1)) == state['newest']:
+            and state['newest'] == newest_ids(fetch_day(
+                _session, channels, today, tz, cfg['hours_after_midnight'], limit=1)):
         return PROBE_UNCHANGED
     _probe_state.pop(gid, None)
 

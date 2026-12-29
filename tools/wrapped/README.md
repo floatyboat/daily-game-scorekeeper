@@ -46,6 +46,10 @@ all of it carries real names. Run every command from the repository root.
    dotenv run -- python3 tools/wrapped/dm.py --send --all
    ```
 
+5. **Delete** `reports/wrapped/` once everybody has their deck, as
+   [`PRIVACY.md`](../../PRIVACY.md) promises. It holds a copy of the year, which a player who
+   deletes their data in `/settings` can't reach.
+
 Nothing posts without `--post`, and nothing is sent without `--send`. Each DM is logged in
 `reports/wrapped/dm_log_<year>.json`, so a run cut short can be run again without anyone
 getting two. A player whose DMs are closed is logged and skipped.

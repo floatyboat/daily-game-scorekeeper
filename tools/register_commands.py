@@ -80,6 +80,14 @@ COMMANDS = [
         'type': CHAT_INPUT,
     },
     {
+        # A player's own choices, and the page they delete their data from
+        # (settings_page). They are one server's, so there is no such page in a DM.
+        'name': 'settings',
+        'description': 'Your own settings here: last call pings, and deleting your data',
+        'type': CHAT_INPUT,
+        'dm_permission': False,
+    },
+    {
         # No options: every setting is on the panel it opens (setup_panel). A
         # server's first /setup also makes the channel it is run in the board
         # channel, and this description is the only place to say so beforehand.

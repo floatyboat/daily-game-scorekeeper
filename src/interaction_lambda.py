@@ -24,6 +24,7 @@ from scoreboard import (
     FLAG_IS_COMPONENTS_V2,
 )
 from server_day import archived_days, read_day, server_leaderboard
+import settings_page
 import setup_panel
 import store
 
@@ -104,6 +105,16 @@ def _ephemeral(content, components=None):
     return {'type': 4, 'data': data}
 
 
+def panel_reply(components, update=False):
+    """A page of controls (Components V2) as an interaction response: a new ephemeral
+    reply, or with update=True an edit of the message the press or the submitted form
+    came from."""
+    if update:
+        return {'type': 7, 'data': {'flags': FLAG_IS_COMPONENTS_V2, 'components': components}}
+    return {'type': 4, 'data': {'flags': FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2,
+                                'components': components}}
+
+
 # --- The live views -------------------------------------------------------------
 # The replies to the Scores button, /stats, /leaderboard and the Games button (or
 # /play), each as what live_view returns: the message's fields, and the picture
@@ -136,6 +147,8 @@ NO_STATS = ("\U0001F4CA No stats yet — post a result in the scoreboard channel
             "and your first streak starts today.")
 NO_LEADERBOARD = ("\U0001F4CA No leaderboard yet — nobody has earned a point on a "
                   "daily board in the last 30 days.")
+NOT_COUNTED = ("\U0001F4CA You've asked not to be counted in this server, so there's "
+               "nothing to show. You can change that in `/settings`.")
 
 
 def picture_view(cfg, pictures, draw, nothing):
@@ -160,6 +173,9 @@ def stats_view(channel_id, cfg, user_id, pictures):
     they are where results are posted, so only they can tell whether today
     already counts.
     """
+    if user_id in cfg['opted_out']:
+        return _ephemeral(NOT_COUNTED)['data'], None
+
     def draw():
         today = read_today(channel_id, cfg)
         end = cfg['last_finalized_day'] or store.prev_day_str(today.day)
@@ -268,7 +284,8 @@ def build_help_text(cfg):
     leaderboard = ('`/leaderboard` the standings · '
                    if board and cfg['scoring'] != SCORING_OFF else '')
     lines.append(f"-# `/play` today's games · `/stats` your record here · {leaderboard}"
-                 "`/suggest` propose a game · `/help` this again")
+                 "`/settings` your pings and your data · `/suggest` propose a game · "
+                 "`/help` this again")
     return '\n'.join(lines)
 
 
@@ -276,12 +293,20 @@ def build_help_response(cfg):
     return _ephemeral(build_help_text(cfg))
 
 
-def _mark_welcomed(guild_id, user_id, where):
+def may_keep(cfg, user_id):
+    """Whether anything can go on record about a player besides their results. Not once
+    they have opted out. Nor in a server that has never been set up: the table has no
+    item for one, so nothing would say when the bot has left it and its data is due to
+    be erased (lambda_function.erase_due)."""
+    return bool(user_id and cfg[store.BOARD_CHANNEL] and user_id not in cfg['opted_out'])
+
+
+def _mark_welcomed(cfg, user_id, where):
     """Best-effort: a failed stamp costs a repeat explainer, never a reply."""
-    if not (guild_id and user_id):
+    if not may_keep(cfg, user_id):
         return
     try:
-        store.mark_welcomed(guild_id, user_id)
+        store.mark_welcomed(cfg['guild_id'], user_id)
     except Exception as e:
         print(f'{where}: welcome mark skipped -- {type(e).__name__}: {e}')
 
@@ -290,29 +315,30 @@ def handle_help(body):
     """`/help`. Answered inline -- nothing here reads a channel -- and the player
     is marked welcomed, so the automatic first-click copy never follows something
     they have already read."""
-    guild_id = interaction_guild_id(body)
-    _mark_welcomed(guild_id, interaction_user_id(body), 'help')
-    return build_help_response(guild_cfg(guild_id))
+    cfg = guild_cfg(interaction_guild_id(body))
+    _mark_welcomed(cfg, interaction_user_id(body), 'help')
+    return build_help_response(cfg)
 
 
-def welcome_if_new(guild_id, user_id, application_id, token):
+def welcome_if_new(cfg, user_id, application_id, token):
     """The explainer as a second ephemeral message under a player's FIRST live
     view (Games, Scores, /stats, /leaderboard), sent from phase two of the
     deferred reply on the same interaction token. PROFILE.welcomed_at records
     that it went out; the check is one GetItem per click. True when the
-    follow-up was sent.
+    follow-up was sent, which it never is where that can't be recorded (may_keep).
 
     Never fails the view it rides under: any store or Discord problem just
     means the welcome waits for the next click.
     """
-    if not (guild_id and user_id and application_id and token):
+    if not (application_id and token and may_keep(cfg, user_id)):
         return False
+    guild_id = cfg['guild_id']
     try:
         if store.get_profile(guild_id, user_id).get('welcomed_at'):
             return False
         r = _session.post(
             f'{DISCORD_API_BASE}/webhooks/{application_id}/{token}',
-            json={'content': build_help_text(guild_cfg(guild_id)),
+            json={'content': build_help_text(cfg),
                   'flags': FLAG_EPHEMERAL, 'allowed_mentions': {'parse': []}})
         if not r.ok:
             print(f'welcome: follow-up failed {r.status_code} {r.text[:200]}')
@@ -674,7 +700,7 @@ def run_deferred(work):
         _session.patch(placeholder, json={'content': sorry})
     # The one-time explainer rides under the view, after it -- a newcomer's
     # first click gets what they asked for first and the rules second.
-    welcomed = answered and welcome_if_new(guild_id, work.get('user_id'),
+    welcomed = answered and welcome_if_new(cfg, work.get('user_id'),
                                            work['application_id'], work['token'])
     return {'statusCode': 200,
             'body': json.dumps({'deferred': work['action'], 'answered': answered,
@@ -749,14 +775,8 @@ def delete_stickies(channel_id):
 
 
 def setup_reply(cfg, status=(), update=False):
-    """The panel as an interaction response: a new ephemeral reply, or with
-    update=True an edit of the message the press or the submitted form came
-    from."""
-    components = setup_panel.panel(cfg, standing(cfg), status)
-    if update:
-        return {'type': 7, 'data': {'flags': FLAG_IS_COMPONENTS_V2, 'components': components}}
-    return {'type': 4, 'data': {'flags': FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2,
-                                'components': components}}
+    """The panel, as a new reply or in place of what was pressed (panel_reply)."""
+    return panel_reply(setup_panel.panel(cfg, standing(cfg), status), update)
 
 
 def standing(cfg):
@@ -775,8 +795,7 @@ def games_reply(cfg, page=1, status=(), game=None):
     bundle = standing(cfg)
     if game is not None:
         page = setup_panel.page_of(game, bundle)
-    return {'type': 7, 'data': {'flags': FLAG_IS_COMPONENTS_V2,
-                                'components': setup_panel.games_page(cfg, bundle, page, status)}}
+    return panel_reply(setup_panel.games_page(cfg, bundle, page, status), update=True)
 
 
 def command_channel(body):
@@ -956,6 +975,42 @@ def handle_setup_submit(body, guild_id):
     return setup_reply(saved, status, update=not first_run)
 
 
+# --- /settings (a player's own choices) -----------------------------------------
+# Open to everyone, and always about whoever sent the interaction, by the id Discord
+# signs it with: nothing in a button says whose page it is on, so there is nobody
+# else's data to reach. settings_page builds the page, store keeps the choices.
+
+def handle_settings(body, guild_id, user_id):
+    """`/settings`: the page, as this player's choices stand in this server."""
+    return panel_reply(settings_page.page(guild_cfg(guild_id, strict=True), user_id))
+
+
+def handle_settings_press(body, guild_id, user_id):
+    """A button on the page: make the change, then answer with the page as that leaves
+    it, off what the write hands back rather than a read that could miss it. Deleting
+    asks first. Anything else (Cancel, or a button an earlier deploy drew) only shows
+    the page again."""
+    pressed, status = body['data']['custom_id'], None
+    if pressed == settings_page.ASK_DELETE:
+        return panel_reply(settings_page.confirm(), update=True)
+    if pressed in (settings_page.PINGS_ON, settings_page.PINGS_OFF):
+        cfg = store.set_last_call_pings(guild_id, user_id, pressed == settings_page.PINGS_ON)
+    elif pressed == settings_page.DELETE_HERE:
+        cfg = store.opt_out(guild_id, user_id)
+    elif pressed == settings_page.DELETE_EVERYWHERE:
+        for other in store.all_configs():
+            store.opt_out(other['guild_id'], user_id)
+        # This one last, for its page, and because nobody may have set it up.
+        cfg, status = store.opt_out(guild_id, user_id), settings_page.DELETED_EVERYWHERE
+    elif pressed == settings_page.COUNT_AGAIN:
+        cfg = store.opt_in(guild_id, user_id)
+        if user_id not in cfg['opted_out']:
+            status = settings_page.COUNTED_AGAIN
+    else:
+        cfg = guild_cfg(guild_id, strict=True)
+    return panel_reply(settings_page.page(cfg, user_id, status), update=True)
+
+
 # --- /suggest (a game we don't track yet -> the dev channel) -------------------
 # The one env-configured *destination* in the app, and deliberately so: a
 # suggestion is for whoever maintains GAME_SPECS, not for the server that raised
@@ -1052,14 +1107,16 @@ def already_tracked(spec, guild_id):
 
 def keep_suggestion(body, name, url, score):
     """Keep a forwarded suggestion where tools/broadcast.py can find it once the
-    game ships, to thank this person in this server. Server suggestions only --
-    a DM has no server to be thanked in -- and never at the cost of the reply:
-    the log line and the dev-channel post still carry it if the store is down."""
-    guild_id, user_id = body.get('guild_id'), interaction_user_id(body)
-    if not (guild_id and user_id):
+    game ships, to thank this person in this server. Only from a server that is set
+    up -- a DM has none to be thanked in -- and somebody who is counted there
+    (may_keep), and never at the cost of the reply: the log line and the dev-channel
+    post still carry it if the store is down."""
+    user_id = interaction_user_id(body)
+    cfg = guild_cfg(body.get('guild_id'))
+    if not may_keep(cfg, user_id):
         return
     try:
-        store.record_suggestion(guild_id, user_id, name, url, score)
+        store.record_suggestion(cfg['guild_id'], user_id, name, url, score)
     except Exception as e:
         print(f'suggest: keep failed -- {type(e).__name__}: {e}')
 
@@ -1125,6 +1182,14 @@ def admin_dispatch(fn, body):
     return guarded(fn, body, guild_id)
 
 
+def player_dispatch(fn, body):
+    """The same for what players set for themselves: guild-only, and nothing else."""
+    guild_id, user_id = body.get('guild_id'), interaction_user_id(body)
+    if not (guild_id and user_id):
+        return _ephemeral('Run this in a server: these settings are for one at a time.')
+    return guarded(fn, body, guild_id, user_id)
+
+
 def _http(payload):
     return {
         'statusCode': 200,
@@ -1183,12 +1248,14 @@ def lambda_handler(event, context):
             return _http(guarded(handle_help, body))
         if command_name == 'setup':
             return _http(admin_dispatch(handle_setup, body))
+        if command_name == 'settings':
+            return _http(player_dispatch(handle_settings, body))
         if command_name == 'suggest':
             # Opening a modal is the whole response -- the paste comes back as a
             # separate MODAL_SUBMIT interaction below.
             return _http(suggest_modal())
 
-    # MESSAGE_COMPONENT (type 3) — sticky buttons + the /setup panel's Edit buttons
+    # MESSAGE_COMPONENT (type 3) — the sticky's buttons, and /setup's and /settings'
     if body.get('type') == 3:
         custom_id = body.get('data', {}).get('custom_id', '')
         if custom_id == GAMES_BUTTON_CUSTOM_ID:
@@ -1197,6 +1264,8 @@ def lambda_handler(event, context):
             return _http(defer(ACTION_SCORES, body))
         if custom_id.startswith(setup_panel.CUSTOM_ID_PREFIX):
             return _http(admin_dispatch(handle_setup_component, body))
+        if custom_id.startswith(settings_page.CUSTOM_ID_PREFIX):
+            return _http(player_dispatch(handle_settings_press, body))
 
     # MODAL_SUBMIT (type 5) — a /setup form or the /suggest form, filled in
     if body.get('type') == 5:

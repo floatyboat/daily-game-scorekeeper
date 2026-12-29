@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import boto3
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
@@ -238,6 +238,13 @@ def _strings(value):
     """A stored list -> a fresh list of str (never aliased): rotation_games'
     game keys, extra_input_channel_ids' channel ids."""
     return [str(v) for v in (value or ())]
+
+
+def _players(value):
+    """A stored set of user ids -> a sorted list of them. The table hands a set
+    back in any order, and two reads of the same settings have to come out alike:
+    a sticky pass goes by whether they have changed."""
+    return sorted(str(v) for v in (value or ()))
 
 
 CONFIG_FIELDS = [
@@ -453,10 +460,11 @@ CONFIG_FIELDS = [
     # Set when the hourly membership check finds the bot is no longer in the
     # guild (lambda_function.reconcile_membership), cleared when it is back.
     # A marked guild gets no board and no passes, so a server that kicked the
-    # bot stops costing Discord calls every hour. Nothing is deleted: the
-    # guild's days, streaks and settings stay exactly as they were, so a re-add
-    # resumes rather than starts over. An ISO timestamp, not a day like the
-    # markers above -- it records an observation about the bot, not a game day.
+    # bot stops costing Discord calls every hour. The guild's days, streaks and
+    # settings stay exactly as they were for a while (KEPT_ONCE_GONE in the daily
+    # lambda), so a re-add resumes rather than starts over, and are erased once it
+    # is up. An ISO timestamp, not a day like the markers above -- it records an
+    # observation about the bot, not a game day.
     ConfigField('missing_since'),
 
     # Set when the sticky's channel is told that the board channel refuses the
@@ -467,11 +475,21 @@ CONFIG_FIELDS = [
     ConfigField('board_refused_since'),
 
     # The message each picture channel keeps its picture in: the channel it is
-    # in, its id, and a key for what it shows (pictures.keep_posted). Written by
-    # the one pass that keeps it, the sticky lambda's for the live scores and
-    # the daily lambda's for the leaderboard.
+    # in, its id, a key for what it shows, and who had opted out when it was
+    # drawn (pictures.keep_posted). Written by the one pass that keeps it, the
+    # sticky lambda's for the live scores and the daily lambda's for the
+    # leaderboard.
     ConfigField('live_message'),
     ConfigField('leaderboard_message'),
+
+    # What players have chosen for themselves on /settings, each a set of user
+    # ids: who isn't counted here, who of them still has data to erase
+    # (erase_player), and who the last call names without pinging. On the
+    # server's item rather than each player's own, since every pass goes by them
+    # and has this one in hand already.
+    ConfigField('opted_out', default=(), coerce=_players),
+    ConfigField('to_erase', default=(), coerce=_players),
+    ConfigField('last_call_muted', default=(), coerce=_players),
 
     # Rotation state, written only by the daily lambda (set_rotation), like
     # the run markers: rotation_games is the key list scored on rotation_day.
@@ -839,13 +857,18 @@ def _crown_holders(item):
 
 # --- Reads ----------------------------------------------------------------------
 
-def _query_all(**kwargs):
-    resp = table().query(**kwargs)
+def _read_all(read, **kwargs):
+    """Every item a query or a scan of the table finds, a page at a time."""
+    resp = read(**kwargs)
     items = resp['Items']
     while 'LastEvaluatedKey' in resp:
-        resp = table().query(ExclusiveStartKey=resp['LastEvaluatedKey'], **kwargs)
+        resp = read(ExclusiveStartKey=resp['LastEvaluatedKey'], **kwargs)
         items += resp['Items']
     return items
+
+
+def _query_all(**kwargs):
+    return _read_all(table().query, **kwargs)
 
 
 def query_aggs(pk):
@@ -1000,6 +1023,43 @@ def update_config(guild_id, updates):
     )
 
 
+def _change_players(guild_id, user_id, change, *fields, **condition):
+    """ADD a player to the config item's sets named by `fields`, or DELETE them from
+    those, and return the config as that leaves it. It changes their own entry and
+    not the set as a whole, so two players choosing at once both get their way."""
+    changes = ', '.join(f'{field} :u' for field in fields)
+    resp = table().update_item(
+        Key={'PK': GUILDS_PK, 'SK': config_sk(guild_id)},
+        UpdateExpression=f'SET guild_id = :gid {change} {changes}',
+        ExpressionAttributeValues={':gid': str(guild_id), ':u': {str(user_id)}},
+        ReturnValues='ALL_NEW', **condition)
+    return effective_config(resp['Attributes'])
+
+
+def set_last_call_pings(guild_id, user_id, on):
+    """Have the last call ping a player whose streak it names, or name them only."""
+    return _change_players(guild_id, user_id, 'DELETE' if on else 'ADD', 'last_call_muted')
+
+
+def opt_out(guild_id, user_id):
+    """Stop counting a player, and have the daily lambda erase what is on record
+    about them (erase_player). The two go together: the results they have posted are
+    still in the channel, and would be read straight back in."""
+    return _change_players(guild_id, user_id, 'ADD', 'opted_out', 'to_erase')
+
+
+def opt_in(guild_id, user_id):
+    """Count a player again, from the day now open. While something of theirs is
+    still to be erased this changes nothing, or it would take the new results too."""
+    try:
+        return _change_players(guild_id, user_id, 'DELETE', 'opted_out',
+                               ConditionExpression=~Attr('to_erase').contains(str(user_id)))
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+        return get_config(guild_id)
+
+
 def hold_game_choice(guild_id, name, game_key, enabled):
     """Write one game into a guild's per-game setting `name` as an explicit
     choice -- tools/hold_game_default.py's write, ahead of flipping that game's
@@ -1058,6 +1118,17 @@ def write_day(guild_id, data):
         'data': json.dumps({k: v for k, v in data.items() if k != 'day'}, default=str),
     })
     return True
+
+
+def without_players(data, user_ids):
+    """A day (its day_data) as if these players had never played it, so a game
+    nobody else played goes too."""
+    games = {}
+    for game_key, scores in data['games'].items():
+        left = {uid: result for uid, result in scores.items() if uid not in user_ids}
+        if left:
+            games[game_key] = left
+    return {**data, 'games': games}
 
 
 def _put_guarded(item, day, stats):
@@ -1616,3 +1687,65 @@ def mark_thanked(sk):
     except ClientError as e:
         if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
             raise
+
+
+# --- Erasing ----------------------------------------------------------------------
+# What leaves the table: a player who asks (opt_out), and a server the bot has left
+# for good. Both are the daily lambda's to run, being the only writer of days and
+# aggregates, so that no fold puts back what has just been taken out. Either can be
+# run again after being cut short: what marks it as due is the last thing to go.
+
+def _erase(items):
+    """Delete these items. Batched, which is the one way the lambdas' roles let them
+    delete anything."""
+    with table().batch_writer() as batch:
+        for item in items:
+            batch.delete_item(Key={'PK': item['PK'], 'SK': item['SK']})
+
+
+def erase_player(guild_id, user_id):
+    """Take a player off one server's record: their own streaks and profile, what they
+    suggested from it, and their place in everything they share with others. Only
+    their opted_out mark stays, since it is what keeps them off.
+
+    The points everyone else was given stand, as do the server's own streaks. Where
+    they came is worked out from who is on the day (history.build_day), so it reads
+    as if this player had never been there.
+    """
+    pk = guild_pk(guild_id)
+
+    def update(sk, expression, **parts):
+        table().update_item(Key={'PK': pk, 'SK': sk}, UpdateExpression=expression, **parts)
+
+    _erase(_query_all(KeyConditionExpression=Key('PK').eq(player_pk(guild_id, user_id))))
+    _erase(_query_all(KeyConditionExpression=Key('PK').eq(SUGGESTIONS_PK)
+                      & Key('SK').begins_with(f'{guild_id}#{user_id}#')))
+    for sk, item in query_aggs(pk).items():
+        if user_id in (item.get('players') or ()):
+            update(sk, 'DELETE players :u', ExpressionAttributeValues={':u': {user_id}})
+        if user_id in (item.get('holders') or ()):
+            update(sk, 'REMOVE holders.#u', ExpressionAttributeNames={'#u': user_id})
+    for item in _query_all(KeyConditionExpression=Key('PK').eq(pk)
+                           & Key('SK').begins_with(COMMENTARY_PREFIX)):
+        theirs = {event for event in item.get('announced') or () if user_id in event.split(':')}
+        if theirs:
+            update(item['SK'], 'DELETE announced :ids', ExpressionAttributeValues={':ids': theirs})
+    for data in fetch_days(guild_id, '0000-00-00', '9999-12-31'):
+        left = without_players(data, {user_id})
+        if left != data and not write_day(guild_id, left):
+            _erase([{'PK': pk, 'SK': day_sk(data['day'])}])    # nobody else played that day
+    _change_players(guild_id, user_id, 'DELETE', 'to_erase', 'last_call_muted')
+
+
+def erase_guild(guild_id):
+    """Delete everything the table holds for one server, its config item last.
+
+    The keys come from a read of the whole table: somebody who has a profile there but
+    no result yet is on no list of the server's players. Too dear for a tick, but this
+    happens once to a server that has left.
+    """
+    pk = guild_pk(guild_id)
+    _erase(key for key in _read_all(table().scan, ProjectionExpression='PK, SK')
+           if key['PK'] == pk or key['PK'].startswith(f'{pk}#')
+           or key['PK'] == SUGGESTIONS_PK and key['SK'].startswith(f'{guild_id}#'))
+    _erase([{'PK': GUILDS_PK, 'SK': config_sk(guild_id)}])
