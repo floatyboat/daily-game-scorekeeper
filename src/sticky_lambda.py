@@ -626,10 +626,11 @@ def lambda_handler(event, context):
     {'guild_id': ...} is the listener's call. A pass that fails is the
     listener's to run again, so it raises.
 
-    The schedule does the rounds only while no listener is on watch, or a guild
-    could get two passes at once. The rest of the time it keeps this function
-    warm for the next message. The guild list comes from the table each round,
-    so onboarding a server (/setup) needs no deploy or schedule change.
+    The schedule does the rounds only while no listener is on watch, and stops
+    where it is once one comes on, or a guild could get two passes at once. The
+    rest of the time it keeps this function warm for the next message. The guild
+    list comes from the table each round, so onboarding a server (/setup) needs no
+    deploy or schedule change.
 
     Test events operate on the test channel with a default config so local runs
     never touch real user messages: {'test': true} plus optional 'channel_id'
@@ -671,13 +672,20 @@ def lambda_handler(event, context):
     summary = {}
     for i, cfg in enumerate(configs):
         gid = cfg['guild_id']
+        reason = None
         if context is not None \
                 and context.get_remaining_time_in_millis() < DEADLINE_MARGIN_MS:
             # Stop cleanly rather than letting Lambda kill the run mid-guild;
             # the start-offset rotation above spreads the deferral around.
-            print(f'sticky: out of time, deferring {len(configs) - i} guild(s)')
+            reason = 'out of time'
+        elif i and store.someone_listening():
+            # It goes over every guild itself, once this has had time to finish
+            # the one before.
+            reason = 'a listener came on watch'
+        if reason:
+            print(f'sticky: {reason}, deferring {len(configs) - i} guild(s)')
             for later in configs[i:]:
-                summary[later['guild_id']] = 'deferred: out of time'
+                summary[later['guild_id']] = f'deferred: {reason}'
             break
         started = time.monotonic()
         try:

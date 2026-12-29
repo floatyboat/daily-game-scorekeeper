@@ -1480,11 +1480,17 @@ def join_watch(listener):
 
 
 def keep_watch(listener, seconds):
-    """Take the watch, or stay on it, for this much longer."""
-    table().update_item(
+    """Take the watch, or stay on it, for this much longer. Returns whether nobody
+    had it until now, and raises if another listener does."""
+    now = int(time.time())
+    before = table().update_item(
         Key=LISTENER_KEY,
-        UpdateExpression='SET holder = :l, holds_until = :u REMOVE notes',
-        ExpressionAttributeValues={':l': listener, ':u': int(time.time() + seconds)})
+        UpdateExpression='SET holder = :l, holds_until = :until REMOVE notes',
+        ConditionExpression=('attribute_not_exists(holder) OR holder = :l '
+                             'OR holds_until <= :now'),
+        ExpressionAttributeValues={':l': listener, ':until': now + seconds, ':now': now},
+        ReturnValues='ALL_OLD')
+    return before.get('Attributes', {}).get('holds_until', 0) <= now
 
 
 def hand_over_watch(listener, to, notes):
