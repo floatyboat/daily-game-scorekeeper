@@ -325,30 +325,30 @@ def results_board(board, game):
         named, top = [], TOP
     else:
         title, named, top = 'Scoreboard', [game, *ended], TOP + 32
-    least = max([narrowest(title, date, board.streak),
-                 *(2 * LEFT + _title_width(board, g) for g in named)])
+    names = max((_title_width(board, g) for g in named), default=0)
+    least = max(narrowest(title, date, board.streak), 2 * LEFT + names)
     several = len(board.day.games[game]) + len(board.sat_out) > 1
     lay_out = _listed if several and SPECS[game].art.one_line else _on_tiles
     out, width, bottom = lay_out(board, game, top, least)
     if named:
-        out += _game_name(board, game, TOP + 10, width - LEFT)
+        out += _game_name(board, game, TOP + 10, LEFT + names)
     if ended:
-        out += _ended_games(board, ended, bottom, width)
+        out += _ended_games(board, ended, bottom, width, LEFT + names)
         bottom += 16 + len(ended) * ROW
     return card(title, date, out, bottom - TOP, width=width, streak=board.streak)
 
 
-def _ended_games(board, games, y, width):
+def _ended_games(board, games, y, width, numbers):
     """The games whose streaks ended, under a divider, each beside as many of
-    those who lost their own in it as there is room for."""
+    those who lost their own in it as there is room for. numbers: where the
+    column of the puzzles' numbers ends."""
     out = line(LEFT, y + 14, width - LEFT, y + 14, STEEL, 2.5)
     for i, game in enumerate(games):
         cy, right = y + 22 + (i + 0.5) * ROW, width - LEFT
-        named = LEFT + _title_width(board, game)
-        out += _game_name(board, game, cy, named)
+        out += _game_name(board, game, cy, numbers)
         for uid, own in board.lost(game):
             tag = tag_width(own)
-            if right - tag - 22 < named + 8:
+            if right - tag - 22 < numbers + 8:
                 break
             out += face(uid, right - tag - 13, cy, 9) + streak_tag(right - tag / 2, cy, own)
             right -= tag + 32
