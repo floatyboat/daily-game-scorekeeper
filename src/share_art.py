@@ -153,17 +153,22 @@ class RankedSquares(Art):
 
 
 @dataclass(frozen=True)
-class TitledSquares(Art):
-    """The same, under a few words of the share."""
-    title: str            # finds them
+class ScoredSquares(Art):
+    """The same, under the score itself, or either alone where the share lacks
+    the other. The note is a few more words of it."""
+    result: str           # finds the score and the note, as groups of those names
 
     def draw(self, share, cx, cy):
-        row, title = squares_in(share), re.search(self.title, share)
-        if not row:
-            return None
-        words = title[1].strip() if title else ''
-        return (shrunk(cx, cy - 22, words, 24, ACROSS, 700, TEXT, 'middle')
-                + tiles([row[:8]], SQUARES, cx, cy + 18, 18, 4, 4))
+        out, found, row = '', re.search(self.result, share), squares_in(share)
+        if found:
+            out += text(cx, cy - 17 * bool(row), found['score'], 42, 700, TEXT, 'middle')
+        if row:
+            out += tiles([row[:8]], SQUARES, cx, cy + 25 * bool(found), 18, 4, 4)
+        return out or None
+
+    def note(self, share):
+        found = re.search(self.result, share)
+        return found and found['note']
 
 
 class Guesses(Art):

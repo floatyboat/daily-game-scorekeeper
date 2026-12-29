@@ -1083,8 +1083,10 @@ into a PNG by resvg, one small wheel and no browser.
 - **A drawn result** comes from the share its player posted, or from the grid read out of the
   Wordle app's image. The types of drawing are in `share_art.py` (a line of squares, a column
   a round, the time itself), and a game's `GameSpec.art` picks one and tells it what to look
-  for. A share is whatever somebody typed, so a drawing takes only the marks it was told of,
-  and no word of the answer; a share with none of them gets the game's emoji.
+  for. Where the drawing is the score itself, as it is for Pips and Eraly, the score's own
+  place goes to a note from the share: how hard the Pips was, the year the Eraly reached. A
+  share is whatever somebody typed, so a drawing takes only the marks it was told of, and no
+  word of the answer; a share with none of them gets the game's emoji.
 - **The leaderboard** is two pages in one. The last 30 days: the standings, with a bead for
   each day played; who wins each game most, the rivals and the closest finishes, which each
   take three meetings to count; and the longest streaks. All time: days won and the longest

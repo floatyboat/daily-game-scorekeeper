@@ -1433,7 +1433,8 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(rf'Eraly #{n}(?: 🎃)? ·[^/]*?(\d+)/',
                                           re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
-        art=share_art.TitledSquares(r'travelled to ([\w ]{1,12})'),
+        art=share_art.ScoredSquares(r'Eraly #\d+\W+I travelled to (?P<note>\d{1,4} \w\w)\W+'
+                                    r'(?P<score>\d{1,3})/'),
     ),
     GameSpec(
         key='perceptle', emoji='👁️', title='Perceptle', metric='score',
