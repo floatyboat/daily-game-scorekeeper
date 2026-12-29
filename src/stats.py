@@ -101,24 +101,27 @@ class Window:
                 won.update(d.crowned)
         return best_rates(won, played, minimum)
 
+    def games_won(self, game=None):
+        """{uid: how many games they won}, in all of them or in one."""
+        return Counter(r.uid for r in self.results if r.won and game in (None, r.game))
+
     def game_rates(self, minimum, game=None):
         """Games won out of games somebody else played that day too, in all of
         them or in one."""
-        contested = [r for r in self.results if r.field >= 2 and game in (None, r.game)]
-        return best_rates(Counter(r.uid for r in contested if r.won),
-                          Counter(r.uid for r in contested), minimum)
+        played = Counter(r.uid for r in self.results if r.field >= 2 and game in (None, r.game))
+        return best_rates(self.games_won(game), played, minimum)
 
     @cached_property
     def champions(self):
-        """{game: (the most wins as a share of the times it was contested, who
-        has that many)}, for the games contested ENOUGH times."""
+        """{game: (the most wins, who has that many)}, for the games contested
+        ENOUGH times."""
         out = {}
         for game in self.games:
-            rates = self.game_rates(1, game)
+            won = self.games_won(game)
             contested = sum(len(d.games.get(game, {})) >= 2 for d in self.days)
-            if contested >= ENOUGH and rates:
-                most = max(r.won for r in rates)
-                out[game] = most / contested, [r.uid for r in rates if r.won == most]
+            if contested >= ENOUGH and won:
+                most = max(won.values())
+                out[game] = most, sorted(uid for uid in won if won[uid] == most)
         return out
 
     # --- Who they beat -------------------------------------------------------------

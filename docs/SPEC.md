@@ -1088,10 +1088,11 @@ into a PNG by resvg, one small wheel and no browser.
 - **The leaderboard** is two pages in one. The last 30 days: the standings, with a bead for
   each day played; who wins each game most, the rivals and the closest finishes, which each
   take three meetings to count; and the longest streaks. All time: days won and the longest
-  runs, the record in each game and who holds it, and the longest streaks ever. A tray or a
-  column with nothing in it yet is left out and the page closes up around it, and there is
-  no leaderboard until somebody has a point in the last 30 days, so none at all where
-  `scoring` is `off`.
+  runs, the record in each game and who holds it, and the longest streaks ever. Games won
+  are a total, except on a server that has only ever played one game: there it would be the
+  days won over again, and a share says more. A tray or a column with nothing in it yet is
+  left out and the page closes up around it, and there is no leaderboard until somebody has
+  a point in the last 30 days, so none at all where `scoring` is `off`.
 - **A player's card** has their medals, their longest run of boards on top, results and
   records, then how often they win each game, their record against each rival, and every
   streak, now and at its best.
