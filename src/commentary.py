@@ -109,8 +109,7 @@ from game_parser import (
 )
 from pictures import top_scores_picture
 from scoreboard import (
-    LOUDNESS, MAX_ACTION_ROWS, MAX_BUTTONS_PER_ROW, NOTIFY, PING, SILENT,
-    is_sticky_message,
+    LOUDNESS, MAX_ACTION_ROWS, NOTIFY, PING, SILENT, button_rows, is_sticky_message,
 )
 import store
 
@@ -1170,12 +1169,6 @@ def blocked(tick, trigger=None, channel=None):
     return closed(tick) or held(tick, trigger, channel)
 
 
-def button_rows(buttons):
-    rows = [{'type': 1, 'components': buttons[i:i + MAX_BUTTONS_PER_ROW]}
-            for i in range(0, len(buttons), MAX_BUTTONS_PER_ROW)]
-    return rows[:MAX_ACTION_ROWS]
-
-
 def evaluate(tick, cadence):
     """The one post this pass should make, or None. Pure: nothing is marked
     announced until the caller records the post.
@@ -1260,7 +1253,7 @@ def compose(found, tick):
                          components=components, picture=rendered.picture, board=True)
     content = rendered.content + ('\n' + '\n'.join(lines) if lines else '')
     return make_post(trigger.key, [(trigger, events, rendered)] + flavors, tick,
-                     content=content, components=button_rows(rendered.buttons))
+                     content=content, components=button_rows(rendered.buttons)[:MAX_ACTION_ROWS])
 
 
 def make_post(kind, parts, tick, **fields):

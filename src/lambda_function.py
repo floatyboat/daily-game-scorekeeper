@@ -13,9 +13,9 @@ from game_parser import (build_games, compute_puzzle_numbers, next_rotation,
 from scoreboard import (
     DISCORD_API_BASE, make_session, fetch_day, merged, fetch_bot_guild_ids,
     reference_date, is_scoreboard_message, guild_aggs, forget_aggs, send,
-    send_commentary, bot_missing_permissions, permission_list, permission_names,
+    send_commentary, bot_missing_permissions, permission_list, permission_names, button_rows,
     FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS, FLAG_IS_COMPONENTS_V2,
-    MAX_BUTTONS_PER_ROW, MAX_ACTION_ROWS, CHANNEL_NEEDS,
+    MAX_ACTION_ROWS, CHANNEL_NEEDS,
 )
 import commentary
 from pictures import Showing, keep_posted, names_line, post_silently, scoreboard_picture
@@ -216,12 +216,10 @@ def announce_rotation(channel_id, rotation, games, streaks):
     if not todays:
         return
     game_streaks = (streaks or {}).get('games', {})
-    buttons = [game_link_button(g, game_streaks.get(g.key, 0)) for g in todays]
-    rows = [{'type': 1, 'components': buttons[i:i + MAX_BUTTONS_PER_ROW]}
-            for i in range(0, len(buttons), MAX_BUTTONS_PER_ROW)][:MAX_ACTION_ROWS]
+    rows = button_rows([game_link_button(g, game_streaks.get(g.key, 0)) for g in todays])
     response = _session.post(f'{DISCORD_API_BASE}/channels/{channel_id}/messages', json={
         'content': "\U0001F3AE **Today's games:**",
-        'components': rows,
+        'components': rows[:MAX_ACTION_ROWS],
         'flags': FLAG_SUPPRESS_EMBEDS | FLAG_SUPPRESS_NOTIFICATIONS,
         'allowed_mentions': {'parse': []},
     })
