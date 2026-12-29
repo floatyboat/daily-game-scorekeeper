@@ -1,6 +1,6 @@
 """The bot's pictures as posts: what each one is called, what it says to whoever
-can't see it, the pings it can't make itself, and the channels that keep one up
-to date and at the bottom.
+can't see it, the pings and links it can't hold itself, and the channels that
+keep one up to date and at the bottom.
 """
 import hashlib
 import re
@@ -12,12 +12,12 @@ import requests
 import store
 from boards import drawn, top_scores
 from draw import png
-from game_parser import BOARD_HEADING_EMOJI, MEDALS, plain_name
+from game_parser import BOARD_HEADING_EMOJI, MEDALS, game_link_button, plain_name
 from history import SPECS, as_date, printed, short_date
 from leaderboard import leaderboard
 from scoreboard import (
-    DISCORD_API_BASE, FLAG_IS_COMPONENTS_V2, FLAG_SUPPRESS_NOTIFICATIONS, SCOREBOARD_FILE, Picture,
-    listing, posted_picture, send,
+    DISCORD_API_BASE, FLAG_IS_COMPONENTS_V2, FLAG_SUPPRESS_NOTIFICATIONS, MAX_PLAY_GAMES,
+    SCOREBOARD_FILE, Picture, button_rows, listing, posted_picture, send,
 )
 from stats import Window, place
 from stats_card import stats_card
@@ -105,6 +105,13 @@ def names_line(board):
 def named(posted):
     """The ids of everyone a posted board's message mentions (names_line)."""
     return set(re.findall(r'<@(\d+)>', str(posted['components'])))
+
+
+def play_buttons(board):
+    """A button to play each game on the board, to go under its picture, which can't
+    hold a link: in the order of its rows, and no more of them than /play has."""
+    games = (board.counted + board.others)[:MAX_PLAY_GAMES]
+    return button_rows([game_link_button(SPECS[game]) for game in games])
 
 
 # --- The long run ---------------------------------------------------------------

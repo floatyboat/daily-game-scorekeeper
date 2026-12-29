@@ -964,16 +964,17 @@ retroactively.
   first two tiers fall away (`stats.Window.in_order`). There are two exceptions, which go by
   their numbers, the highest first: Streaks, there and on a player's own card, and that
   card's games won. One helper (`game_link_button`) renders every game link
-  button: emoji, title, and a streak suffix — `🔗 Connections 🔥14`. Today's live count orders
-  the list but is not in the label. `sticky_row_games` sits on
-  the same ordering and is the single definition of *what the sticky is showing*: the
-  sticky renders it and the `/play` list subtracts it, so the two can never drift into
-  showing one game twice or dropping one between them.
+  button: emoji, title, and a streak suffix — `🔗 Connections 🔥14` — which the ones under a
+  board leave to its picture. Today's live count orders the list but is not in the label.
+  `sticky_row_games` sits on the same ordering and is the single definition of *what the
+  sticky is showing*: the sticky renders it and the `/play` list subtracts it, so the two
+  can never drift into showing one game twice or dropping one between them.
 - **A day's board is a picture** (see Pictures), from its first result on: the posted
   board, the Scores button and the live scores channel all draw the same page
   (`ServerDay.board`, `boards.drawn`). Under the posted one goes a line of names
   (`pictures.names_line`), since a picture pings nobody: the podium behind its medals, then
-  everyone else who played.
+  everyone else who played. A picture holds no links either, so under the Scores button's
+  go buttons to play the games on it (`pictures.play_buttons`), in the order of its rows.
 - **Over the posted board is who won the day** (`pictures.headline`):
   `👑 Ana won Monday. 3 in a row!`, or on the day the crown changes hands,
   `👑 Ana won Monday, dethroning Ben!`. The run is the one the sticky's champion has, off
@@ -1001,7 +1002,7 @@ retroactively.
   either, they fall back to the header container.
 - **A board with nothing on it** (`empty_board_lines()`) says which kind of empty it is. A
   live view (the Scores button, a `days_back: 0` preview) passes
-  `live=True` and reads "no scores **yet**", names a few of the day's games, and closes on
+  `live=True` and reads "no scores **yet**", links a few of the day's games, and closes on
   the server streak today would cost, under a headline drawn from a small pool keyed on
   the date so a run of quiet days doesn't repeat itself. The posted board's day is closed,
   so it says "No results yesterday." and stops there: it is the record of a day that is
