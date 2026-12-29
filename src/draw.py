@@ -10,7 +10,7 @@ import re
 import unicodedata
 from functools import lru_cache
 from html import escape
-from itertools import zip_longest
+from itertools import groupby, zip_longest
 from pathlib import Path
 from typing import Callable, NamedTuple
 
@@ -33,8 +33,17 @@ MEDAL = {1: GOLD, 2: SILVER, 3: BRONZE}
 
 FONTS = Path(__file__).parent / 'fonts'
 RUBIK = {weight: str(FONTS / f'Rubik-{weight}.ttf') for weight in (400, 500, 600, 700)}
-# For what Rubik lacks, in the order they are tried: people put anything in a name.
-SPARE = [str(FONTS / file) for file in ('Twemoji.ttf', 'DejaVuSans-Bold.ttf')]
+TWEMOJI = str(FONTS / 'Twemoji.ttf')
+SPARE = str(FONTS / 'DejaVuSans-Bold.ttf')    # what Rubik lacks: people put anything in a name
+
+# A character with all that belongs to it. Most stand alone, but a flag is a pair,
+# and an emoji can take a skin tone, a key's frame or the mark that asks for color,
+# or have more joined on.
+CLUSTER = re.compile('(?:[\U0001f1e6-\U0001f1ff]{2}|[^\ufe0e\ufe0f\u200d])'
+                     '(?:[\ufe0f\u20e3\U0001f3fb-\U0001f3ff\U000e0020-\U000e007f]'
+                     '|\u200d[\u2190-\U0001faff])*')
+KEY = '\u20e3'                      # the frame that makes an emoji of a digit
+ANCHORS = {'start': 0, 'middle': 0.5, 'end': 1}
 
 
 # --- Text ---------------------------------------------------------------------
@@ -48,7 +57,7 @@ def _widths(path):
 
 
 def _any_font_has(c):
-    return c >= ' ' and any(c in _widths(path) for path in (RUBIK[500], *SPARE))
+    return c >= ' ' and any(c in _widths(path) for path in (RUBIK[500], TWEMOJI, SPARE))
 
 
 @lru_cache(maxsize=1024)
@@ -59,26 +68,41 @@ def drawable(s):
     return ''.join(c for part in plain for c in part if _any_font_has(c))
 
 
-def _fonts_of(s, weight):
-    """The font of each character, settled as resvg does: a spare font that has
-    the whole text draws all of it, and any other only what is missing."""
-    fonts = [RUBIK[weight] if c in _widths(RUBIK[weight]) else None for c in s]
-    while None in fonts:
-        spare = next(path for path in SPARE if s[fonts.index(None)] in _widths(path))
-        if _widths(spare).keys() >= set(s):
-            return [spare] * len(s)
-        fonts = [font or (spare if c in _widths(spare) else None) for font, c in zip(fonts, s)]
-    return fonts
+def _is_emoji(cluster):
+    """Whether it comes from the emoji font: what Rubik lacks, or a digit in a key."""
+    return (_widths(TWEMOJI).keys() >= set(cluster)
+            and (cluster[0] not in _widths(RUBIK[500]) or KEY in cluster))
+
+
+def _width(words, weight):
+    """Words as resvg draws them: in the spare font if it has all of them and
+    Rubik does not, and otherwise with only what is missing from it."""
+    rubik, spare, chars = _widths(RUBIK[weight]), _widths(SPARE), set(words)
+    first = spare if chars <= spare.keys() and not chars <= rubik.keys() else rubik
+    return sum(first.get(c, spare.get(c, 0)) for c in words)
 
 
 @lru_cache(maxsize=4096)
-def _width(s, weight):
-    s = drawable(s)
-    return sum(_widths(font)[c] for font, c in zip(_fonts_of(s, weight), s))
+def _pieces(s, weight):
+    """The text as it is drawn, its emoji apart from its words: [(piece, its font,
+    how wide it is in text of size 1)].
+
+    Left to find the emoji of a line itself, resvg draws a box for it unless both
+    fonts make as many glyphs of that line, and an emoji of two characters or an
+    'fi' in the words, which Rubik draws as one, is enough to put that out."""
+    pieces, clusters = [], CLUSTER.findall(' '.join(drawable(s).split()))
+    for is_emoji, run in groupby(clusters, _is_emoji):
+        run = [*run]
+        if is_emoji:
+            pieces.append((''.join(run), 'Twemoji Mozilla', len(run)))
+        else:
+            words = ''.join(cluster[0] for cluster in run)
+            pieces.append((words, 'Rubik', _width(words, weight)))
+    return pieces
 
 
 def measure(s, size, weight=500):
-    return _width(str(s), weight) * size
+    return sum(width for _, _, width in _pieces(str(s), weight)) * size
 
 
 def fit(s, size, room, weight=500):
@@ -92,9 +116,15 @@ def fit(s, size, room, weight=500):
 
 def text(x, y, s, size=18, weight=500, fill=TEXT, anchor='start', opacity=1):
     """y is the middle of the capitals, so text lines up with what it sits by."""
-    return (f'<text x="{x:.1f}" y="{y + size * 0.35:.1f}" font-family="Rubik, Twemoji Mozilla" '
-            f'font-size="{size}" font-weight="{weight}" fill="{fill}" text-anchor="{anchor}" '
-            f'opacity="{opacity}">{escape(drawable(str(s)))}</text>')
+    pieces, out = _pieces(str(s), weight), ''
+    if len(pieces) > 1:
+        x, anchor = x - measure(s, size, weight) * ANCHORS[anchor], 'start'
+    for piece, font, width in pieces:
+        out += (f'<text x="{x:.1f}" y="{y + size * 0.35:.1f}" font-family="{font}" '
+                f'font-size="{size}" font-weight="{weight}" fill="{fill}" text-anchor="{anchor}" '
+                f'opacity="{opacity}" xml:space="preserve">{escape(piece)}</text>')
+        x += width * size
+    return out
 
 
 def shrunk(x, y, s, size, room, weight=600, fill=TEXT, anchor='start', least=0.8):
@@ -340,4 +370,4 @@ def png(drawing, pictures):
            f'{drawing.body}</svg>')
     zoom = min(SCALE, LONGEST / max(width, drawing.height))
     return bytes(resvg_py.svg_to_bytes(svg_string=svg, zoom=zoom, skip_system_fonts=True,
-                                       font_files=[*RUBIK.values(), *SPARE]))
+                                       font_files=[*RUBIK.values(), TWEMOJI, SPARE]))

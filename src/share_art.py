@@ -8,7 +8,9 @@ many as its game has, and gives up (None) on a share without them.
 import math
 import re
 
-from draw import GOLD, MUTED, ROD, STEEL, TEAL, TEXT, TRACK, bead, emoji, line, rect, text
+from draw import (
+    GOLD, INK, MUTED, ROD, STEEL, TEAL, TEXT, TRACK, bead, emoji, line, rect, text,
+)
 from history import SPECS
 
 ACROSS, DOWN = 170, 92
@@ -16,7 +18,8 @@ SQUARES = {'🟩': '#57B560', '🟨': '#F0C541', '🟧': '#EE8A3C', '🟥': '#E4
            '🟦': '#4B9BE6', '🟪': '#A06CD5', '⬜': '#2B4757', '⬛': '#2B4757'}
 WORDLE = {'🟩': '#538D4E', '🟨': '#B59F3B', '⬛': '#3A3A3C', '⬜': '#3A3A3C'}
 CONNECTIONS = {'🟨': '#F9DF6D', '🟩': '#A0C35A', '🟦': '#B0C4EF', '🟪': '#BA81C5'}
-DOTS = {'⚪': '#E9EFF2', '🟣': '#9C6ADE'}
+SPORTS = dict(zip('🟡🟢🔵🟣', CONNECTIONS.values()))
+HINTS = {'⚪': '#E9EFF2', '🟡': '#F0C541', '🟣': '#9C6ADE'}
 CATCH = {'🌟', '🦑', '🏮', '🐟', '🫧', '⬛'}
 RARITY = ('Miss', 'Common', 'Uncommon', 'Rare', 'Elusive', 'Farflung')
 
@@ -34,6 +37,10 @@ def rows_of(share, marks, limit):
     """The first `limit` lines made only of these marks."""
     lines = (re.sub(r'[\ufe0f\s]', '', ln) for ln in share.splitlines())
     return [ln for ln in lines if ln and set(ln) <= set(marks)][:limit]
+
+
+def wrapped(marks, per_row):
+    return [marks[i:i + per_row] for i in range(0, len(marks), per_row)]
 
 
 # --- What it is drawn with ------------------------------------------------------
@@ -70,8 +77,25 @@ def columns(values, ceiling, cx, cy):
     return out + line(cx - 82, base + .5, cx + 82, base + .5, ROD, 1)
 
 
+def bars(rows, cx, cy, bar):
+    """A line to each (what it was, its number): bar(what, x, y, value) is what
+    goes in front of the number, from x on and 14 high."""
+    out = ''
+    for i, (what, value) in enumerate(rows):
+        y = cy + (i - (len(rows) - 1) / 2) * 17.5
+        out += bar(what, cx - 62, y - 7, int(value)) + text(cx + 62, y, value, 15, 600, TEXT, 'end')
+    return out
+
+
+def arrow(x, y, up, color):
+    tip = -6 if up else 6
+    return (f'<path d="M{x} {y - tip}v{2 * tip * .55}M{x - 6} {y + tip * .2}l6 {tip}l6 {-tip}" '
+            f'stroke="{color}" stroke-width="3" fill="none" stroke-linecap="round" '
+            f'stroke-linejoin="round"/>')
+
+
 def symbols(chars, cx, cy, per_row, size):
-    out, rows = '', [chars[i:i + per_row] for i in range(0, len(chars), per_row)]
+    out, rows = '', wrapped(chars, per_row)
     for i, row in enumerate(rows):
         for j, c in enumerate(row):
             out += emoji(cx + (j - (len(row) - 1) / 2) * (size + 2.5),
@@ -91,9 +115,14 @@ def _wordle(share, cx, cy):
     return tiles(rows, WORDLE, cx, cy, 13, blank_rows=6 - len(rows)) if rows else None
 
 
-def _connections(share, cx, cy):
-    rows = [row for row in rows_of(share, CONNECTIONS, 7) if len(row) == 4]
-    return tiles(rows, CONNECTIONS, cx, cy, 19 if len(rows) <= 4 else 11, 3, 4) if rows else None
+def _connections(share, cx, cy, colors=CONNECTIONS, corner=4):
+    rows = [row for row in rows_of(share, colors, 7) if len(row) == 4]
+    return tiles(rows, colors, cx, cy, 19 if len(rows) <= 4 else 11, 3, corner) if rows else None
+
+
+def _sports(share, cx, cy):
+    """Connections, played in dots."""
+    return _connections(share, cx, cy, SPORTS, 9.5)
 
 
 def _krillion(share, cx, cy):
@@ -123,15 +152,21 @@ def _perceptle(share, cx, cy):
 
 
 def _sizeitup(share, cx, cy):
+    def squares(marks, x, y, value):
+        return ''.join(rect(x + i * 18, y, 15, 14, SQUARES['🟥'] if c == '🟥' else TRACK, 3)
+                       for i, c in enumerate(marks))
     rows = re.findall(r'^([🟥⬜]{5}) (\d{1,3})\b', share, re.M)[:5]
-    out = ''
-    for i, (squares, value) in enumerate(rows):
-        y = cy + (i - (len(rows) - 1) / 2) * 17.5
-        for j, c in enumerate(squares):
-            color = SQUARES['🟥'] if c == '🟥' else TRACK
-            out += rect(cx - 62 + j * 18, y - 7, 15, 14, color, 3)
-        out += text(cx + 62, y, value, 15, 600, TEXT, 'end')
-    return out or None
+    return bars(rows, cx, cy, squares) or None
+
+
+def _seldom(share, cx, cy):
+    """A bar an answer, as long as it was obvious. Gold is one nobody else gave."""
+    colors = {'🟨': GOLD, '🟧': SQUARES['🟧'], '⬜': STEEL, '⬛': TRACK}
+
+    def length(mark, x, y, value):
+        return rect(x, y, 6 + min(value, 100) * .84, 14, colors[mark], 4)
+    rows = re.findall(r'^([🟨🟧⬜⬛])\1* (\d{1,3})\b', share, re.M)[:5]
+    return bars(rows, cx, cy, length) or None
 
 
 def _farflung(share, cx, cy):
@@ -169,27 +204,42 @@ def _squares(share, cx, cy):
     return one_row(rows[0], cx, cy, 24 if len(rows[0]) <= 6 else 18, 5, 5) if rows else None
 
 
+def _guesses(share, cx, cy):
+    """A square a guess, redder the further off, over as many lines as it took."""
+    guesses = ''.join(c for c in share if c in SQUARES)[:32]
+    size, gap = (24, 5) if len(guesses) <= 6 else (17, 4)
+    return tiles(wrapped(guesses, 8), SQUARES, cx, cy, size, gap, 4) if guesses else None
+
+
+def _costcodle(share, cx, cy):
+    """A square a guess, for how close it was, and which way the price lay."""
+    guesses = re.findall(r'^(?:([⬆⬇])\ufe0f?([🟥🟨])|✅)', share, re.M)[:6]
+    out = ''
+    for i, (way, close) in enumerate(guesses):
+        x = cx + (i - (len(guesses) - 1) / 2) * 28.5
+        out += (rect(x - 12, cy - 12, 24, 24, SQUARES[close], 5) + arrow(x, cy, way == '⬆', INK)
+                if way else emoji(x, cy, '✅', 25))
+    return out or None
+
+
 def _fermi(share, cx, cy):
     rounds = re.findall(r'^\d\d ([↑↓]) ([\d.,]{1,9}×)', share, re.M)[:3]
     out = ''
     for i, (way, off) in enumerate(rounds):
-        y, tip = cy + (i - 1) * 27, -6 if way == '↑' else 6
-        arrow = f'M{cx - 40} {y - tip}v{2 * tip * .55}M{cx - 46} {y + tip * .2}l6 {tip}l6 {-tip}'
-        out += (f'<path d="{arrow}" stroke="{TEAL}" stroke-width="3" fill="none" '
-                f'stroke-linecap="round" stroke-linejoin="round"/>')
-        out += text(cx + 44, y, off, 20, 600, TEXT, 'end')
+        y = cy + (i - 1) * 27
+        out += arrow(cx - 40, y, way == '↑', TEAL) + text(cx + 44, y, off, 20, 600, TEXT, 'end')
     return out or None
 
 
-def _dots(share, cx, cy):
-    """A dot a letter, seven to a row."""
-    dots = ''.join(rows_of(share, DOTS, 1))[:28]
-    rows = [dots[i:i + 7] for i in range(0, len(dots), 7)]
-    return tiles(rows, DOTS, cx, cy, 17, 5, 8.5) if rows else None
+def _hints(share, cx, cy):
+    """A dot for each hint there was, the ones taken first: white for a nudge,
+    yellow for a letter."""
+    hints = ''.join(rows_of(share, HINTS, 1))[:28]
+    return tiles(wrapped(hints, 7), HINTS, cx, cy, 17, 5, 8.5) if hints else None
 
 
 def _ticks(share, cx, cy):
-    marks = re.search(r'[✅❌]+', share)
+    marks = re.search(r'[✅❌🟩🟧🟥]+', share)
     return symbols(marks[0][:15], cx, cy, per_row=5, size=25) if marks else None
 
 
@@ -230,11 +280,13 @@ def _climb(share, cx, cy):
     return captioned('🏔', reached[1], cx, cy) if reached else None
 
 
-DRAWN = {'wordle': _wordle, 'connections': _connections, 'sports': _connections,
+DRAWN = {'wordle': _wordle, 'connections': _connections, 'sports': _sports,
          'krillion': _krillion, 'maptap': _maptap, 'chronophoto': _chronophoto,
-         'perceptle': _perceptle, 'sizeitup': _sizeitup, 'farflung': _farflung, 'chainle': _chain,
-         'eraly': _eraly, 'dialed_color': _squares, 'dialed_color2': _squares, 'bandle': _squares,
-         'biscuit': _squares, 'quizl': _squares, 'fermi': _fermi, 'minutecryptic': _dots,
-         'travle': _ticks, 'guesstination': _ticks, 'hintercontinental': _ticks, 'pips': _pips,
+         'perceptle': _perceptle, 'sizeitup': _sizeitup, 'seldom': _seldom, 'farflung': _farflung,
+         'chainle': _chain, 'eraly': _eraly, 'dialed_color': _squares, 'dialed_color2': _squares,
+         'dialed_sound': _squares, 'bandle': _squares, 'biscuit': _squares, 'quizl': _squares,
+         'anthropeum': _squares, 'globle': _guesses, 'worldle': _guesses, 'flagle': _guesses,
+         'costcodle': _costcodle, 'fermi': _fermi, 'minutecryptic': _hints, 'travle': _ticks,
+         'guesstination': _ticks, 'hintercontinental': _ticks, 'pips': _pips,
          'gerrymandle': _gerrymandle, 'enclose': _enclose, 'targonclimb': _climb,
          'catfishing': _catfishing}

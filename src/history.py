@@ -137,7 +137,7 @@ def show(r):
     if metric == 'time':
         return _mmss(s)
     if metric == 'timed_win':
-        return 'lost' if s[0] else 'won' if s[2] else _mmss(s[3])
+        return ('won' if s[2] else _mmss(s[3]), 'tied', 'lost')[s[0]]
     if metric == 'travle':
         return 'perfect' if s[0] < 0 else format_travle_score(s).split(' (')[0]
     if metric == 'cryptic':

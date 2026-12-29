@@ -283,7 +283,8 @@ def _label(cx, y, name, room):
 # --- The results in one game ------------------------------------------------------------
 
 # The games whose shares draw as a single line, so several results make a list.
-ONE_LINE = {'krillion', 'chainle', 'dialed_color', 'dialed_color2', 'bandle', 'biscuit', 'quizl'}
+ONE_LINE = {'krillion', 'chainle', 'dialed_color', 'dialed_color2', 'dialed_sound', 'bandle',
+            'biscuit', 'quizl', 'anthropeum', 'costcodle'}
 NARROW = {'wordle', 'connections', 'sports'}     # a grid four or five squares across
 
 
