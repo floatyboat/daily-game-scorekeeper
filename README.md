@@ -301,15 +301,16 @@ and `/setup`.
 | Function | Module | Trigger | Role |
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Posts + pins yesterday's scoreboard, folds streaks, updates the leaderboard |
-| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next | Stays connected to Discord, and starts the sticky lambda when somebody posts |
+| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next | Stays connected to Discord while people are playing, and starts the sticky lambda when somebody posts |
 | `daily-game-sticky` | `src/sticky_lambda.py` | The listener; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for when there is none | Keeps the "Now Playing" sticky at the channel bottom and the live scores up to date |
 | `daily-game-play` | `src/interaction_lambda.py` | Public Function URL | Slash commands and buttons |
 
 Plus one DynamoDB table (`daily-game-tracker`, provisioned 5/5), an IAM role and policy
 per function, 30-day log retention, and the interaction lambda's Function URL. All in
 `us-east-1`, all inside the AWS always-free tier. Most of that goes to the listener, which
-never stops: 335,000 of the 400,000 free GB-seconds a month, so a second bot in the same
-account, or dozens of busy servers, would start to cost. Full design:
+takes 335,000 of the 400,000 free GB-seconds a month if it never stops. It sleeps once nobody
+has posted a result for two hours, but the more servers play the less it does, so a second
+bot in the same account, or dozens of busy servers, could start to cost. Full design:
 [`docs/SPEC.md`](docs/SPEC.md).
 
 The daily rule is **hourly**, not daily — the handler decides who is due on each tick, so

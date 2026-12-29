@@ -2,11 +2,15 @@
 over the server it was posted in, so the sticky, the reactions and the live scores
 keep up with the channel instead of with a clock.
 
-Somebody has to be on the line around the clock, and a Lambda gets fifteen minutes.
-So a new listener starts every ten, and once it is on the line itself it takes over
-from the one before, which runs until then. The table says who is on watch
-(store.get_watch): only that one starts passes, so that no server gets two at once,
-and while there is none, the sticky lambda's own schedule does the rounds.
+A Lambda gets fifteen minutes. So a new listener starts every ten, and once it is on
+the line itself it takes over from the one before, which runs until then. The table
+says who is on watch (store.get_watch): only that one starts passes, so that no server
+gets two at once, and while there is none, the sticky lambda's own schedule does the
+rounds.
+
+Being on the line costs the same whether anybody plays or not. So when nobody has for
+a while (SLEEP_AFTER), the listener leaves the servers to those rounds, and the ones
+after it don't start listening until a round has come across another result.
 
 What starts a pass (Watch):
 
@@ -57,6 +61,7 @@ LOOK_EVERY = 30         # seconds between looks at the servers' settings
 WATCH_FOR = 90          # seconds on watch a look is good for: three of them
 GLANCE_EVERY = 3        # seconds between glances at who the newest listener is
 LAST_CALL = 60          # seconds kept back for the last passes, which take up to 55
+SLEEP_AFTER = 2 * 3600  # seconds without a result in any server before it sleeps
 
 # The sticky lambda's own time limit is the timeout here. A call is never repeated:
 # one that went unanswered may still be running.
@@ -218,6 +223,12 @@ def run_pass(event):
         raise RuntimeError(answer['Payload'].read().decode()[:500])
 
 
+def time_to_sleep(on_record):
+    """Whether the last result on record (store.get_watch) is so long ago that the
+    sticky lambda's schedule can do the rounds."""
+    return on_record.get('played_at', 0) < time.time() - SLEEP_AFTER
+
+
 def check_can_run():
     """Raise unless run_pass is allowed to do what it does. A listener that went on
     watch without that would keep the sticky lambda's schedule from doing the
@@ -278,6 +289,9 @@ class Listener:
             on_record = store.get_watch()
             if on_record['newest'] != self.id:
                 return self.hand_over(on_record['newest'])
+            # A pass still running may be the one that puts another result on record.
+            if time_to_sleep(on_record) and not self.passes:
+                return self.go_to_sleep(on_record)
             if not self.on_watch:
                 self.take_over(on_record)
         if self.on_watch:
@@ -312,6 +326,12 @@ class Listener:
                                   self.watch.notes(heard_until) if self.line.up else None)
         return f'left the watch to {newest[:8]}'
 
+    def go_to_sleep(self, on_record):
+        """Give up the watch, if it is this one's, with nobody to take it."""
+        if on_record.get('holder') == self.id:
+            store.keep_watch(self.id, 0)
+        return 'went to sleep'
+
     def collect_passes(self):
         for guild_id in [g for g, done in self.passes.items() if done.done()]:
             self.watch.finish(guild_id, self.passes.pop(guild_id).exception())
@@ -342,10 +362,12 @@ def rehearse(seconds=30):
 
 
 def lambda_handler(event, context):
-    """One listener, from the schedule. {'test': true} rehearses one instead: the
-    deploy workflow's check that the code, the token and the permission to start
-    a pass are all in order."""
+    """One listener, from the schedule, while there is somebody to listen for.
+    {'test': true} rehearses one instead: the deploy workflow's check that the code,
+    the token and the permission to start a pass are all in order."""
     until = time.time() + context.get_remaining_time_in_millis() / 1000 - LAST_CALL
+    if 'test' not in event and time_to_sleep(store.get_watch()):
+        return {'statusCode': 200, 'body': json.dumps('nobody is playing')}
     check_can_run()
     if 'test' in event:
         worked, said = rehearse()

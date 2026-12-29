@@ -11,7 +11,8 @@ One table, generic PK/SK string keys, no GSIs. Item catalog (see SPEC.md):
     GUILD#<gid>#PLAYER#<uid>  AGG#SERVER        per-player overall streak (any game)
     GUILD#<gid>#PLAYER#<uid>  AGG#GAME#<key>    per-player-per-game streak + totals
     SUGGESTIONS               <gid>#<uid>#<name> a forwarded /suggest, kept to thank its sender
-    LISTENER                  LISTENER          which listener is on watch, and until when
+    LISTENER                  LISTENER          which listener is on watch, and until when,
+                                                and when anybody last posted a result
 
 All configs share one partition (GUILDS) so the lambdas that go over every guild
 can load them with a single small Query -- a Scan would read the whole table
@@ -1546,13 +1547,14 @@ def rebuild_aggregates(guild_id, through_day):
 # passes run, and the newest one to start, which it hands over to. `holds_until`
 # is a few looks ahead and keeps being pushed back, so a listener that dies, or
 # can't reach Discord, is off watch soon after whether it says so or not.
+# `played_at` is what the listener sleeps by.
 
 LISTENER_KEY = {'PK': 'LISTENER', 'SK': 'LISTENER'}
 
 
 def get_watch():
-    """{newest, holder, holds_until, notes}, or {} before the first listener.
-    notes are what the last holder left the one that has it now. Read
+    """{newest, holder, holds_until, notes, played_at}, or {} before the first
+    listener. notes are what the last holder left the one that has it now. Read
     consistently: a listener that has just put itself forward would take an old
     `newest` for one newer than itself."""
     return table().get_item(Key=LISTENER_KEY, ConsistentRead=True).get('Item') or {}
@@ -1592,6 +1594,21 @@ def hand_over_watch(listener, to, notes):
             UpdateExpression='SET holder = :to, notes = :n',
             ConditionExpression='holder = :l',
             ExpressionAttributeValues={':l': listener, ':to': to, ':n': notes})
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+
+
+def record_played(at):
+    """Put on record that somebody posted a result at `at`, in seconds since the
+    epoch. A no-op when a later one is on record already, whichever server it was
+    in."""
+    try:
+        table().update_item(
+            Key=LISTENER_KEY,
+            UpdateExpression='SET played_at = :at',
+            ConditionExpression='attribute_not_exists(played_at) OR played_at < :at',
+            ExpressionAttributeValues={':at': int(at)})
     except ClientError as e:
         if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
             raise

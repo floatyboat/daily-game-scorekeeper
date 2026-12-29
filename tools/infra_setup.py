@@ -152,10 +152,11 @@ FUNCTIONS = [
         # The most a lambda gets. One listener runs until the next takes over, so
         # with a new one every ten minutes, a late start has a few to spare.
         timeout=900,
-        # There is always one running, so this is what the bot costs: at 128MB,
-        # 335,000 of the 400,000 GB-seconds a month that are free. At 256MB it
-        # would pass them on its own. AWS counts 109MB of it in use, so whatever
-        # listener_lambda imports has to stay light.
+        # There is one running for as long as people are playing, so this is what
+        # the bot costs: at 128MB and without any sleep, 335,000 of the 400,000
+        # GB-seconds a month that are free. At 256MB it would pass them on its own.
+        # AWS counts 109MB of it in use, so whatever listener_lambda imports has to
+        # stay light.
         memory=128,
         env=('TABLE_NAME', 'DISCORD_BOT_TOKEN'),
         rule='daily-game-listener',

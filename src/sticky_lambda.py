@@ -514,6 +514,16 @@ def run_live_scores(so_far, board, force):
     return 'live scores: posted'
 
 
+def note_played(posts):
+    """Put on record when the last of a day's results came in, which is what the
+    listener sleeps and wakes by. posts is every scoreboard.Posted the pass matched.
+    An edit counts too: the Wordle app adds players to a message already there."""
+    if posts:
+        store.record_played(max(
+            datetime.fromisoformat(post.msg.get('edited_timestamp') or post.msg['timestamp'])
+            for post in posts).timestamp())
+
+
 def run_guild(cfg, force=False, changed=False):
     """One guild's pass: read today so far across its scores channels, once, for
     whichever it has of the sticky, with all that rides on its pass, and the
@@ -576,6 +586,8 @@ def run_guild(cfg, force=False, changed=False):
             traceback.print_exc()
             notes.append(f'live scores FAILED {type(e).__name__}: {e}')
             failed = True
+    if not force:
+        note_played(so_far.parse.posts)
     if not force and action in ('unchanged', 'no sticky'):
         # 'unchanged' guarantees the sticky's channel ends on the single,
         # settled sticky.

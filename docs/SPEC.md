@@ -12,7 +12,7 @@ deployment serves any number of servers; all per-server configuration lives in t
 | Lambda | Module | Trigger | Role |
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); then the leaderboard channel's picture, once there is a new day for it (see The picture channels); and once every guild is done, whatever is due to be erased (see Erasing); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
-| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next takes over | Stays connected to Discord around the clock, and has the sticky lambda go over a server whenever something is posted in one of its scores channels, or somebody posts below one of its pictures (see Listening) |
+| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next takes over | Stays connected to Discord while people are playing, and has the sticky lambda go over a server whenever something is posted in one of its scores channels, or somebody posts below one of its pictures. Sleeps once nobody has posted a result for two hours (see Listening) |
 | `daily-game-sticky` | `src/sticky_lambda.py` | The listener, one server at a time; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for every server while no listener is on watch | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), keeps the live scores channel's picture on today so far, sticky or no sticky, and puts that picture and the leaderboard's back at the bottom of their channels when somebody has posted below them (see The picture channels) |
 | `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/leaderboard`, `/settings`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
@@ -129,7 +129,8 @@ SUGGESTIONS                 <gid>#<uid>#<name> one forwarded /suggest: guild_id,
 LISTENER                    LISTENER           the listener on watch (see Listening):
                                                holder, holds_until, the newest one to
                                                start, and the notes left for it at a
-                                               hand-over
+                                               hand-over; played_at, when the last
+                                               result came in, in any server
 ```
 
 Access patterns → reads:
@@ -1288,10 +1289,11 @@ into a PNG by resvg, one small wheel and no browser.
 ## Listening
 
 Discord sends commands and clicks to the interactions endpoint, but not messages. Those only
-come over its gateway, a websocket somebody has to hold open, so one lambda always does
-(`listener_lambda.py`, over `gateway.py`). When something is posted, it has the sticky lambda
-go over that server and no other. So the sticky, the reactions and the live scores follow a
-result by seconds, and a server where nothing happens costs next to nothing.
+come over its gateway, a websocket somebody has to hold open, so one lambda does for as long
+as people are playing (`listener_lambda.py`, over `gateway.py`). When something is posted, it
+has the sticky lambda go over that server and no other. So the sticky, the reactions and the
+live scores follow a result by seconds, and a server where nothing happens costs next to
+nothing.
 
 - **One after another.** A Lambda gets fifteen minutes, so EventBridge starts a new listener
   every ten. It connects first, then puts itself forward (`store.join_watch`). The one on
@@ -1301,6 +1303,15 @@ result by seconds, and a server where nothing happens costs next to nothing.
   only one that hasn't been heard from for 90 seconds, starts afresh, with a pass over every
   server. It holds those back for ten seconds, in case the schedule (below) is in the middle
   of one.
+- **Asleep.** Holding the line open costs the same whether anybody plays or not, and it is
+  nearly all the bot costs. So once nobody has posted a result in any server for two hours
+  (`SLEEP_AFTER`), the listener gives up its watch and hangs up, and the sticky lambda's own
+  schedule (below) does the rounds. Every pass puts the time of the last result it has read on
+  record (`store.record_played`), whichever of the two started it, and a new listener that
+  finds none from the last two hours there ends before it has connected. So the first result
+  after a sleep is seen within a minute, and so are the ones behind it until the next listener
+  starts, ten minutes later at most. Only results keep it awake. If talk did, one busy chat
+  would keep it up all day.
 - **What starts a pass** (`listener_lambda.Watch`).
   - A message or an edit in one of a server's scores channels, two seconds later, which gives
     Discord time to add the link preview the pass strips.
@@ -1325,9 +1336,9 @@ result by seconds, and a server where nothing happens costs next to nothing.
   live scores, gets another after a minute, then after two, four and so on up to an hour.
 - **Nobody on watch.** The sticky lambda also has a schedule of its own, every minute. While a
   listener is on watch (`store.someone_listening`), all that does is keep the function warm.
-  With the listener broken, switched off or cut off from Discord, it goes over every server
-  itself, and asks again before each one, so that it stops where it is once a listener is
-  back. A probe skips the settled ones: it reads one message per scores channel, and stops
+  With the listener asleep, broken, switched off or cut off from Discord, it goes over every
+  server itself, and asks again before each one, so that it stops where it is once a listener
+  is back. A probe skips the settled ones: it reads one message per scores channel, and stops
   there if that is still the one the last pass left. The pictures are kept up to date
   meanwhile, but stay where they are.
 - **The table out of reach.** A listener carries on through an outage and keeps trying, but
@@ -1340,8 +1351,8 @@ result by seconds, and a server where nothing happens costs next to nothing.
   Every connection starts a new session rather than resuming the last, and its READY is the
   cue to go over every server, since whatever was posted before it went unheard. Discord
   resets the token of a bot that starts more than 1,000 sessions in a day; the listeners
-  start 144, and `Line` stops connecting with 100 left. Being connected also shows the bot
-  as online.
+  start 144 at most, and `Line` stops connecting with 100 left. Being connected also shows the
+  bot as online, so it shows as offline while the listener sleeps.
 
 ## Scheduling
 
@@ -1508,12 +1519,14 @@ write so much an hour and the boards come first, and never on a test run.
 
 - Storage: a `DAY#` item is ≈1–3 KB per day per guild, ≈1 MB per year per guild, against
   25 GB of always-free storage.
-- Compute: Lambda's always-free 400,000 GB-seconds a month are nearly all the listener's. It
-  never stops, so at 128 MB it takes 335,000 of them in a 31-day month, and about 5,000 more
-  for the seconds two of them overlap at each hand-over. A guild costs about 1,000 for the
-  pass every hour gives it, 2 or 3 each time somebody posts, and about 1 each time a picture
-  goes back to the bottom of its channel. Past the free tier, 10,000 GB-seconds are about
-  $0.17.
+- Compute: most of Lambda's always-free 400,000 GB-seconds a month go to the listener. At
+  128 MB it takes 450 an hour, or 335,000 in a 31-day month without any sleep, and about 5,000
+  more for the seconds two of them overlap at each hand-over. The more servers play, and the
+  farther apart their time zones, the less it sleeps. An hour asleep costs about 10 for each
+  guild instead, for the schedule's rounds. A guild also costs about 1,000 a month for the
+  pass every hour awake gives it, 2 or 3 each time somebody posts, and about 1 each time a
+  picture goes back to the bottom of its channel. Past the free tier, 10,000 GB-seconds are
+  about $0.17.
 - Capacity: 5/5 provisioned covers the daily write burst, the listener's reads, and
   interaction clicks, with burst credits absorbing spikes. The listener reads its own item
   every three seconds and the configs twice a minute, about 0.4 units a second. The one
