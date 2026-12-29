@@ -961,10 +961,10 @@ retroactively.
   streak-ended lines, `/setup`'s menus and game pages — so the app presents one consistent
   order. The leaderboard isn't about one day and shows no game's own streak, so there the
   first two tiers fall away (`stats.Window.in_order`). There are two exceptions: a player's
-  own card, whose games are in the order they play them most, and the leaderboard's Streaks,
-  which go by length. One helper (`game_link_button`) renders every game link button: emoji,
-  title, and a streak suffix — `🔗 Connections 🔥14`. Today's live count orders the list but
-  is not in the label. `sticky_row_games` sits on
+  own card, whose games are in the order they play them most, and Streaks, there and on the
+  leaderboard, which go by length. One helper (`game_link_button`) renders every game link
+  button: emoji, title, and a streak suffix — `🔗 Connections 🔥14`. Today's live count orders
+  the list but is not in the label. `sticky_row_games` sits on
   the same ordering and is the single definition of *what the sticky is showing*: the
   sticky renders it and the `/play` list subtracts it, so the two can never drift into
   showing one game twice or dropping one between them.
@@ -1099,7 +1099,7 @@ into a PNG by resvg, one small wheel and no browser.
   none at all where `scoring` is `off`.
 - **A player's card** has their medals, their longest run of boards on top, results and
   records, then how often they win each game, their record against each rival, and every
-  streak, now and at its best.
+  streak, now and at its best, with the longest best first.
 - **Names and faces** (`people.Roster`) come from the server's member list, one request per
   1,000 members kept for 15 minutes, which takes the Server Members Intent. Without it, and
   for somebody who has left, they are the account's. A letter the bundled fonts don't have

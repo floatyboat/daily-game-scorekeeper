@@ -1,7 +1,7 @@
 """A player's own card, what /stats answers with: everything they have done here.
 
-Its lists of games are in the order the player plays them most and not in the
-server's own: this page is about one person.
+Its games are in the order the player plays them most and not in the server's
+own, because this page is about one person, and its streaks are longest first.
 """
 from collections import Counter
 
@@ -113,16 +113,17 @@ def _rivals(w, uid, deep, part=1):
 
 
 def _streaks(w, uid, games, end):
-    """[(active, best, game)]: their days in a row with anything at all, where
-    the game is None, and then each game they have played. One that reached the
-    last closed day, `end`, can still go on today. The day before yesterday is
-    the oldest that is, however long ago that was."""
+    """[(active, best, game)], the longest best first: their days in a row in
+    each game they have played and, where the game is None, with anything at all,
+    which leads because no game's is longer. One that reached the last closed
+    day, `end`, can still go on today. The day before yesterday is the oldest
+    that is, however long ago that was."""
     alive, out = max(end, day_before(w.end, 2)), []
     for game in (None, *games):
         mine = [r for r in w.runs(game) if r.uid == uid]
         out.append((max((r.length for r in mine if r.last >= alive), default=0),
                     max((r.length for r in mine), default=0), game))
-    return out
+    return sorted(out, key=lambda line: (line[1], line[0]), reverse=True)
 
 
 def _streak_table(runs, deep, part):
