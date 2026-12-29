@@ -481,12 +481,23 @@ def top_scores(board, counted_only=False):
     return card(title, date, out, bottom - TOP, TEAL, width)
 
 
+def _panel_title(x, y, title, room):
+    """A game's name beside its number: smaller if it takes that to fit, and on
+    two lines where one would be too small to read."""
+    if ' ' in title and measure(title, 11, 600) > room:
+        over, under = _halved(title)
+        return shrunk(x, y - 7, over, 13, room) + shrunk(x, y + 7, under, 13, room)
+    return shrunk(x, y, title, 16, room, least=0.55)
+
+
 def _panel(board, r, level, x, y):
     """One drawn result: the game, the result itself, and whose score it was.
     level: everyone else who has matched it."""
-    out = rect(x, y, PANEL_W, PANEL_H, INK, 12)
-    out += emoji(x + 21, y + 21, SPECS[r.game].emoji, 19)
-    out += text(x + 37, y + 21, fit(SPECS[r.game].title, 16, PANEL_W - 52, 600), 16, 600)
+    spec, number = SPECS[r.game], board.day.puzzle(r.game)
+    tag = _number_width(number)
+    out = rect(x, y, PANEL_W, PANEL_H, INK, 12) + emoji(x + 21, y + 21, spec.emoji, 19)
+    out += _panel_title(x + 37, y + 21, spec.title, PANEL_W - 54 - tag)
+    out += _number_tag(x + PANEL_W - 11 - tag, y + 21, number)
     out += _art(r, x + PANEL_W / 2, y + 84)
     behind = level[:2]
     for i, other in reversed(list(enumerate(behind, 1))):
@@ -506,7 +517,8 @@ def _podium(board, game):
     rows = [r for r in _ranked(board, game) if not r.poop][:3]
     if not rows:
         return None
-    title, date = f'{SPECS[game].emoji} Top scores', short_date(board.day.day)
+    title = f'{SPECS[game].emoji} Top scores {board.day.puzzle(game)}'
+    date = short_date(board.day.day)
     spots, width, bottom = _tiled(len(rows), PANEL_W, PANEL_H, TOP, narrowest(title, date))
     out = ''
     for r, (x, y) in zip(rows, spots):

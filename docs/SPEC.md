@@ -1080,10 +1080,12 @@ into a PNG by resvg, one small wheel and no browser.
   another game can come in at any time.
 - **A server that plays one game** (`Board.servers_game`: its rotation holds one, or without
   a rotation nobody has played another in 30 days) sees that game's results from the first
-  one in, with its name and number in the header. Its Top scores are the three best, and its
-  leaderboard trades the trays that compare games for how its results spread.
+  one in, with its name and number in the header. Its Top scores are the three best, under
+  the same number, and its leaderboard trades the trays that compare games for how its
+  results spread.
 - **Top scores** draws the best result in each game: the first one in where several are
-  level, with the others' faces behind.
+  level, with the others' faces behind. The puzzle's number is in the corner of each, and a
+  name too long to go beside it is smaller, or on two lines.
 - **A drawn result** comes from the share its player posted, or from the grid read out of the
   Wordle app's image. The types of drawing are in `share_art.py` (a line of squares, a column
   a round, the time itself), and a game's `GameSpec.art` picks one and tells it what to look
