@@ -4,6 +4,9 @@ inside it the abacus tray, where a small count is a row of beads on a rod.
 
 It is written as SVG and turned into a PNG by resvg: one small wheel and no
 browser, so it runs inside a Lambda. Sizes are in units of a 640-wide page.
+
+The game specs import this for their drawings, and most of what reads the specs
+never draws, so resvg and fontTools are imported where they are used.
 """
 import base64
 import re
@@ -13,9 +16,6 @@ from html import escape
 from itertools import groupby, zip_longest
 from pathlib import Path
 from typing import Callable, NamedTuple
-
-import resvg_py
-from fontTools.ttLib import TTFont
 
 WIDTH, SCALE = 640, 2
 SHOWN = 600, 350                  # the most of a lone image Discord's desktop client shows
@@ -27,7 +27,9 @@ TOP = RING + BAND + EDGE + 14     # a lone tray's first line starts here
 INK, TRAY, ROD, TRACK = '#0E2230', '#17323F', '#3F5A69', '#274656'
 TEXT, MUTED = '#F4F8F9', '#9DB4BF'
 GOLD, SILVER, BRONZE = '#FFD700', '#C9D5DB', '#D88E52'
-TEAL, STEEL, RED = '#2DD4BF', '#5C7C8C', '#E4534F'
+TEAL, STEEL = '#2DD4BF', '#5C7C8C'
+RED, ORANGE, YELLOW, GREEN = '#E4534F', '#EE8A3C', '#F0C541', '#57B560'
+BLUE, PURPLE, GREY = '#4B9BE6', '#A06CD5', '#A3B1B8'
 LIPS = {GOLD: '#D1A200', TEAL: '#1A9C8E', SILVER: '#93A6B0', BRONZE: '#A3632D', STEEL: '#435E6C'}
 MEDAL = {1: GOLD, 2: SILVER, 3: BRONZE}
 
@@ -51,6 +53,7 @@ ANCHORS = {'start': 0, 'middle': 0.5, 'end': 1}
 @lru_cache(maxsize=None)
 def _widths(path):
     """{character: how wide it is in text of size 1}, for all a font can draw."""
+    from fontTools.ttLib import TTFont
     font = TTFont(path, lazy=True)
     advances, em = font['hmtx'], font['head'].unitsPerEm
     return {chr(code): advances[glyph][0] / em for code, glyph in font.getBestCmap().items()}
@@ -361,6 +364,7 @@ def png(drawing, pictures):
 
     Discord scales an image to what it shows, so a small page would come out
     larger than a full one. Clear space beside it keeps every page to one size."""
+    import resvg_py
     defs = ''.join(_face_def(uid, pictures.get(uid)) for uid in sorted(drawing.players))
     small = drawing.height / SHOWN[1] < WIDTH / SHOWN[0]
     width = max(drawing.width, WIDTH) if small else drawing.width

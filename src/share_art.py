@@ -1,34 +1,39 @@
-"""A result drawn from the share its player posted, the way the Wordle app draws
-a grid: each game's own marks and colors, never a word of the answer.
+"""The types of drawing a result can get. A game's GameSpec picks one (`art`) and
+tells it what to look for in the share its player posted: the game's own marks
+and colors, never a word of the answer.
 
 Every drawing is centered on a point and stays inside 170 by 92. A share is
-whatever somebody typed, so a drawing takes only the marks it knows, only as
-many as its game has, and gives up (None) on a share without them.
+whatever somebody typed, so a drawing takes only the marks it was told of, only
+as many as a game has, and gives up (None) on a share without them.
 """
 import math
 import re
+from dataclasses import dataclass
 
-from draw import (
-    GOLD, INK, MUTED, ROD, STEEL, TEAL, TEXT, TRACK, bead, emoji, line, rect, text,
-)
-from history import SPECS
+from draw import (BLUE, GREEN, INK, MUTED, ORANGE, PURPLE, RED, ROD, STEEL, TEXT, TRACK, YELLOW,
+                  emoji, line, mix, rect, shrunk, text)
 
 ACROSS, DOWN = 170, 92
-SQUARES = {'🟩': '#57B560', '🟨': '#F0C541', '🟧': '#EE8A3C', '🟥': '#E4534F',
-           '🟦': '#4B9BE6', '🟪': '#A06CD5', '⬜': '#2B4757', '⬛': '#2B4757'}
-WORDLE = {'🟩': '#538D4E', '🟨': '#B59F3B', '⬛': '#3A3A3C', '⬜': '#3A3A3C'}
-CONNECTIONS = {'🟨': '#F9DF6D', '🟩': '#A0C35A', '🟦': '#B0C4EF', '🟪': '#BA81C5'}
-SPORTS = dict(zip('🟡🟢🔵🟣', CONNECTIONS.values()))
-HINTS = {'⚪': '#E9EFF2', '🟡': '#F0C541', '🟣': '#9C6ADE'}
-CATCH = {'🌟', '🦑', '🏮', '🐟', '🫧', '⬛'}
-RARITY = ('Miss', 'Common', 'Uncommon', 'Rare', 'Elusive', 'Farflung')
+SQUARES = {'🟩': GREEN, '🟨': YELLOW, '🟧': ORANGE, '🟥': RED, '🟦': BLUE, '🟪': PURPLE,
+           '⬜': '#2B4757', '⬛': '#2B4757'}
+GROUPS = '#F9DF6D', '#A0C35A', '#B0C4EF', '#BA81C5'    # the easiest first
+FIVE_NUMBERS = r'^[^\w\n]*' + r'[^\w\n]+'.join([r'(\d{1,3})'] * 5) + r'[^\w\n]*$'
 
 
-def art(r, cx, cy, size=52):
-    """A result (history.Result) drawn off its share, or its game's emoji at
-    `size` where there is no share or nothing in it to draw."""
-    drawn = DRAWN[r.game](r.share, cx, cy) if r.share and r.game in DRAWN else None
-    return drawn or emoji(cx, cy, SPECS[r.game].emoji, size)
+class Art:
+    """A type of drawing. Its fields are what it has to be told about a game,
+    and those that say what they find are patterns to look for in a share."""
+    one_line = False      # it fits on a line, so several results make a list
+    slim = False          # it is narrow, and so is the tile it goes on
+
+    def draw(self, share, cx, cy):
+        """The result a share holds, or None for one without it."""
+        raise NotImplementedError
+
+    def note(self, share):
+        """For a drawing that is the score itself, what to put where the score
+        would go, if only ''."""
+        return None
 
 
 # --- What a share is read for ---------------------------------------------------
@@ -39,51 +44,43 @@ def rows_of(share, marks, limit):
     return [ln for ln in lines if ln and set(ln) <= set(marks)][:limit]
 
 
+def squares_in(share):
+    """The first line made only of squares, or else the first run of them."""
+    marks = ''.join(SQUARES)
+    found = rows_of(share, marks, 1) or re.findall(f'[{marks}]{{3,}}', share)
+    return found[0] if found else None
+
+
 def wrapped(marks, per_row):
     return [marks[i:i + per_row] for i in range(0, len(marks), per_row)]
 
 
 # --- What it is drawn with ------------------------------------------------------
 
-def tiles(rows, colors, cx, cy, size, gap=2.5, r=2.5, blank_rows=0):
-    """A grid of colored squares, with the unused rows outlined as the app does."""
-    step, total = size + gap, len(rows) + blank_rows
-    top, out = cy - (total * step - gap) / 2, ''
-    for i, row in enumerate([*rows, *[None] * blank_rows]):
-        n = len(row or rows[0])
-        x0, y = cx - (n * step - gap) / 2, top + i * step
-        for j in range(n):
-            x = x0 + j * step
-            out += (rect(x, y, size, size, colors[row[j]], r) if row else
+def shade(part):
+    """From red for nothing, by way of orange and yellow, to green for all of it."""
+    stops, at = (RED, ORANGE, YELLOW, GREEN), 3 * min(max(part, 0), 1)
+    i = min(int(at), 2)
+    return mix(stops[i], stops[i + 1], at - i)
+
+
+def tiles(rows, colors, cx, cy, size, gap=2.5, r=2.5):
+    """A grid of squares, each in the color of its mark, or outlined where that
+    has none: smaller if that is what it takes to fit, and None if it would take
+    specks."""
+    size = min(size, (ACROSS + gap) / max(map(len, rows)) - gap, (DOWN + gap) / len(rows) - gap)
+    if size <= 3:
+        return None
+    step, out = size + gap, ''
+    top = cy - (len(rows) * step - gap) / 2
+    for i, row in enumerate(rows):
+        x0, y = cx - (len(row) * step - gap) / 2, top + i * step
+        for j, mark in enumerate(row):
+            x, color = x0 + j * step, colors.get(mark)
+            out += (rect(x, y, size, size, color, r) if color else
                     f'<rect x="{x + .6:.1f}" y="{y + .6:.1f}" width="{size - 1.2}" '
-                    f'height="{size - 1.2}" rx="{r}" fill="none" stroke="{ROD}" stroke-width="1.2"/>')
-    return out
-
-
-def one_row(row, cx, cy, size, gap, r):
-    """A single line of squares, smaller if that is what it takes to fit."""
-    size = min(size, (ACROSS + gap) / len(row) - gap)
-    return tiles([row], SQUARES, cx, cy, size, gap, r) if size > 3 else None
-
-
-def columns(values, ceiling, cx, cy):
-    """A short column per round, its value on top."""
-    pitch, w, tall = 33, 17, 56
-    out, x0, base = '', cx - (len(values) - 1) * pitch / 2, cy + DOWN / 2 - 6
-    for i, v in enumerate(values):
-        x, h = x0 + i * pitch, min(max(v / ceiling * tall, 3), tall)
-        out += rect(x - w / 2, base - h, w, h, GOLD if v >= ceiling else TEAL, 4)
-        out += text(x, base - h - 11, v, 13, 600, TEXT, 'middle')
-    return out + line(cx - 82, base + .5, cx + 82, base + .5, ROD, 1)
-
-
-def bars(rows, cx, cy, bar):
-    """A line to each (what it was, its number): bar(what, x, y, value) is what
-    goes in front of the number, from x on and 14 high."""
-    out = ''
-    for i, (what, value) in enumerate(rows):
-        y = cy + (i - (len(rows) - 1) / 2) * 17.5
-        out += bar(what, cx - 62, y - 7, int(value)) + text(cx + 62, y, value, 15, 600, TEXT, 'end')
+                    f'height="{size - 1.2}" rx="{r}" fill="none" stroke="{ROD}" '
+                    f'stroke-width="1.2"/>')
     return out
 
 
@@ -94,199 +91,237 @@ def arrow(x, y, up, color):
             f'stroke-linejoin="round"/>')
 
 
-def symbols(chars, cx, cy, per_row, size):
-    out, rows = '', wrapped(chars, per_row)
-    for i, row in enumerate(rows):
-        for j, c in enumerate(row):
-            out += emoji(cx + (j - (len(row) - 1) / 2) * (size + 2.5),
-                         cy + (i - (len(rows) - 1) / 2) * (size + 6), c, size)
-    return out
+# --- Squares and dots -----------------------------------------------------------
+
+@dataclass(frozen=True)
+class Grid(Art):
+    """A line of squares a guess, with the guesses left over outlined."""
+    colors: dict          # {mark: its color}
+    across: int
+    down: int
+    slim = True
+
+    def draw(self, share, cx, cy):
+        rows = [row for row in rows_of(share, self.colors, self.down) if len(row) == self.across]
+        unused = [' ' * self.across] * (self.down - len(rows))
+        return tiles(rows + unused, self.colors, cx, cy, 13) if rows else None
 
 
-def captioned(char, words, cx, cy):
-    """One big mark over a few words, for a result with no grid of its own."""
-    return emoji(cx, cy - 10, char, 48) + text(cx, cy + 32, words, 12.5, 500, MUTED, 'middle')
+@dataclass(frozen=True)
+class Groups(Art):
+    """A line of four a guess, in the colors of the groups they belong to."""
+    marks: str            # one a group, the easiest first
+    dots: bool = False    # rather than squares
+    slim = True
+
+    def draw(self, share, cx, cy):
+        rows = [row for row in rows_of(share, self.marks, 7) if len(row) == 4]
+        size, corner = 19 if len(rows) <= 4 else 11, 9.5 if self.dots else 4
+        colors = dict(zip(self.marks, GROUPS))
+        return tiles(rows, colors, cx, cy, size, 3, corner) if rows else None
 
 
-# --- One a game -----------------------------------------------------------------
+class Squares(Art):
+    """The share's line of squares."""
+    one_line = True
 
-def _wordle(share, cx, cy):
-    rows = [row for row in rows_of(share, WORDLE, 6) if len(row) == 5]
-    return tiles(rows, WORDLE, cx, cy, 13, blank_rows=6 - len(rows)) if rows else None
-
-
-def _connections(share, cx, cy, colors=CONNECTIONS, corner=4):
-    rows = [row for row in rows_of(share, colors, 7) if len(row) == 4]
-    return tiles(rows, colors, cx, cy, 19 if len(rows) <= 4 else 11, 3, corner) if rows else None
+    def draw(self, share, cx, cy):
+        row = squares_in(share)
+        return row and tiles([row], SQUARES, cx, cy, 24 if len(row) <= 6 else 18, 5, 5)
 
 
-def _sports(share, cx, cy):
-    """Connections, played in dots."""
-    return _connections(share, cx, cy, SPORTS, 9.5)
+class LinkedSquares(Art):
+    """The same, on a chain."""
+    one_line = True
+
+    def draw(self, share, cx, cy):
+        row = squares_in(share)
+        return row and (line(cx - 66, cy, cx + 66, cy, STEEL, 4)
+                        + tiles([row[:5]], SQUARES, cx, cy, 25, 8, 7))
 
 
-def _krillion(share, cx, cy):
-    catch = rows_of(share, CATCH, 1)
-    if not catch:
-        return None
-    out, step = '', 23.5
-    for i, c in enumerate(catch[0][:7]):
-        x = cx + (i - (min(len(catch[0]), 7) - 1) / 2) * step
-        out += rect(x - 4, cy - 1.5, 8, 3, STEEL, 1.5) if c == '⬛' else emoji(x, cy, c, 21)
-    return out
+@dataclass(frozen=True)
+class RankedSquares(Art):
+    """The same for a game that ranks each answer in a word."""
+    ranks: dict           # {rank: its color, or None for an empty square}
+    one_line = True
+
+    def draw(self, share, cx, cy):
+        rank = '|'.join(self.ranks)
+        found = re.search(f'^(?:{rank})(?: · (?:{rank}))+$', share, re.M)
+        return found and tiles([found[0].split(' · ')[:8]], self.ranks, cx, cy, 24, 5, 5)
 
 
-def _maptap(share, cx, cy):
-    rounds = [int(n) for n in re.findall(r'(\d{1,3})(?=[^\w\s.,:])', share.split('Final')[0])]
-    return columns(rounds[-5:], 100, cx, cy) if len(rounds) >= 5 else None
+@dataclass(frozen=True)
+class TitledSquares(Art):
+    """The same, under a few words of the share."""
+    title: str            # finds them
+
+    def draw(self, share, cx, cy):
+        row, title = squares_in(share), re.search(self.title, share)
+        if not row:
+            return None
+        words = title[1].strip() if title else ''
+        return (shrunk(cx, cy - 22, words, 24, ACROSS, 700, TEXT, 'middle')
+                + tiles([row[:8]], SQUARES, cx, cy + 18, 18, 4, 4))
 
 
-def _chronophoto(share, cx, cy):
-    rounds = [int(n) for n in re.findall(r'Round \d: (\d{1,4})\b', share)][:5]
-    return columns(rounds, 1000, cx, cy) if rounds else None
+class Guesses(Art):
+    """A square a guess, over as many lines as it took."""
+
+    def draw(self, share, cx, cy):
+        guesses = ''.join(c for c in share if c in SQUARES)[:32]
+        size, gap = (24, 5) if len(guesses) <= 6 else (17, 4)
+        return tiles(wrapped(guesses, 8), SQUARES, cx, cy, size, gap, 4) if guesses else None
 
 
-def _perceptle(share, cx, cy):
-    rounds = re.search(r'^\W*\d{1,3}(?: +[^\w\s]+ +\d{1,3}){4}$', share, re.M)
-    return columns([int(n) for n in re.findall(r'\d+', rounds[0])], 100, cx, cy) if rounds else None
+@dataclass(frozen=True)
+class Dots(Art):
+    """The share's line of dots, seven to a line."""
+    colors: dict          # {mark: its color}
+
+    def draw(self, share, cx, cy):
+        dots = ''.join(rows_of(share, self.colors, 1))[:28]
+        return tiles(wrapped(dots, 7), self.colors, cx, cy, 17, 5, 8.5) if dots else None
 
 
-def _sizeitup(share, cx, cy):
-    def squares(marks, x, y, value):
-        return ''.join(rect(x + i * 18, y, 15, 14, SQUARES['🟥'] if c == '🟥' else TRACK, 3)
-                       for i, c in enumerate(marks))
-    rows = re.findall(r'^([🟥⬜]{5}) (\d{1,3})\b', share, re.M)[:5]
-    return bars(rows, cx, cy, squares) or None
+@dataclass(frozen=True)
+class Steps(Art):
+    """A square a guess, for how close it was, with the way to go from there."""
+    guesses: str          # finds the arrow and the square of each, or neither for the right one
+    one_line = True
+
+    def draw(self, share, cx, cy):
+        out, guesses = '', re.findall(self.guesses, share, re.M)[:6]
+        for i, (way, close) in enumerate(guesses):
+            x = cx + (i - (len(guesses) - 1) / 2) * 28.5
+            out += (rect(x - 12, cy - 12, 24, 24, SQUARES[close], 5) + arrow(x, cy, way == '⬆', INK)
+                    if way else emoji(x, cy, '✅', 25))
+        return out or None
 
 
-def _seldom(share, cx, cy):
-    """A bar an answer, as long as it was obvious. Gold is one nobody else gave."""
-    colors = {'🟨': GOLD, '🟧': SQUARES['🟧'], '⬜': STEEL, '⬛': TRACK}
+# --- Numbers --------------------------------------------------------------------
 
-    def length(mark, x, y, value):
-        return rect(x, y, 6 + min(value, 100) * .84, 14, colors[mark], 4)
-    rows = re.findall(r'^([🟨🟧⬜⬛])\1* (\d{1,3})\b', share, re.M)[:5]
-    return bars(rows, cx, cy, length) or None
+@dataclass(frozen=True)
+class Columns(Art):
+    """A column a round, under its points: the fewer, the shorter and the redder."""
+    of: int                       # the most a round is worth
+    rounds: str = FIVE_NUMBERS    # finds the points of one or more
 
-
-def _farflung(share, cx, cy):
-    """A stack of beads per place: none for a miss, five for the rarest."""
-    rarity = '|'.join(RARITY)
-    words = re.search(rf'^(?:{rarity})(?: · (?:{rarity})){{4}}$', share, re.M)
-    if not words:
-        return None
-    out = ''
-    for i, word in enumerate(words[0].split(' · ')):
-        x, level = cx + (i - 2) * 33, RARITY.index(word)
-        out += line(x, cy - 40, x, cy + 40, ROD, 2.5)
-        out += ''.join(bead(x, cy + 33 - n * 15.5, 24, 14, GOLD if level == 5 else TEAL)
-                       for n in range(level))
-    return out
+    def draw(self, share, cx, cy):
+        rounds = [int(n) for found in re.finditer(self.rounds, share, re.M)
+                  for n in found.groups()][:5]
+        if not rounds:
+            return None
+        pitch, wide, tall, base = 33, 17, 56, cy + DOWN / 2 - 6
+        out = line(cx - 82, base + .5, cx + 82, base + .5, ROD, 1)
+        for i, points in enumerate(rounds):
+            x, part = cx + (i - (len(rounds) - 1) / 2) * pitch, min(points / self.of, 1)
+            h = max(part * tall, 3)
+            out += rect(x - wide / 2, base - h, wide, h, shade(part), 4)
+            out += text(x, base - h - 11, points, 13, 600, TEXT, 'middle')
+        return out
 
 
-def _chain(share, cx, cy):
-    rows = rows_of(share, SQUARES, 1)
-    if not rows:
-        return None
-    return line(cx - 66, cy, cx + 66, cy, STEEL, 4) + one_row(rows[0][:5], cx, cy, 25, 8, 7)
+@dataclass(frozen=True)
+class Bars(Art):
+    """A line an answer: its squares, or one bar as long as its number, and then
+    the number."""
+    colors: dict = None       # {mark: its color}, if not those of SQUARES
+    solid: bool = False       # one bar, in the color of its first mark
+
+    def draw(self, share, cx, cy):
+        colors, x, out = self.colors or SQUARES, cx - 62, ''
+        rows = re.findall(rf'^([{"".join(colors)}]+) (\d{{1,3}})\b', share, re.M)[:5]
+        for i, (marks, number) in enumerate(rows):
+            y = cy + (i - (len(rows) - 1) / 2) * 17.5
+            if self.solid:
+                out += rect(x, y - 7, 6 + min(int(number), 100) * .84, 14, colors[marks[0]], 4)
+            else:
+                out += ''.join(rect(x + j * 18, y - 7, 15, 14, colors[mark], 3)
+                               for j, mark in enumerate(marks[:5]))
+            out += text(cx + 62, y, number, 15, 600, TEXT, 'end')
+        return out or None
 
 
-def _eraly(share, cx, cy):
-    rows, year = rows_of(share, SQUARES, 1), re.search(r'travelled to ([\w ]{1,12})', share)
-    if not rows:
-        return None
-    return (text(cx, cy - 22, year[1].strip(), 24, 700, TEXT, 'middle') if year else '') + one_row(
-        rows[0][:8], cx, cy + 18, 18, 4, 4)
+@dataclass(frozen=True)
+class Arrows(Art):
+    """Which way each guess was off, and how many times over: green for spot on,
+    red from a hundred times."""
+    guesses: str              # finds the arrow and the number of each
+
+    def draw(self, share, cx, cy):
+        out = ''
+        for i, (way, times) in enumerate(re.findall(self.guesses, share, re.M)[:3]):
+            y, off = cy + (i - 1) * 27, max(float(times.replace(',', '')), 1)
+            out += arrow(cx - 40, y, way == '↑', shade(1 - math.log10(off) / 2))
+            out += shrunk(cx + 44, y, f'{times}×', 20, 76, 600, TEXT, 'end')
+        return out or None
 
 
-def _squares(share, cx, cy):
-    rows = rows_of(share, SQUARES, 1) or re.findall(r'[🟩🟨🟧🟥⬜⬛🟦]{3,}', share)[:1]
-    return one_row(rows[0], cx, cy, 24 if len(rows[0]) <= 6 else 18, 5, 5) if rows else None
+@dataclass(frozen=True)
+class Ring(Art):
+    """How near the best there is it came, as a ring around the medal it got: the
+    less of it, the redder."""
+    result: str               # finds the medal and the percentage
+
+    def draw(self, share, cx, cy):
+        found = re.search(self.result, share)
+        if not found:
+            return None
+        part, r = min(int(found[2]), 100) / 100, 36
+
+        def ring(color, of_it):
+            return (f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{color}" '
+                    f'stroke-width="10" stroke-dasharray="{of_it * 2 * math.pi * r:.1f} 999" '
+                    f'transform="rotate(-90 {cx} {cy})"/>')
+        return ring(TRACK, 1) + ring(shade(part), part) + emoji(cx, cy, found[1], 32)
 
 
-def _guesses(share, cx, cy):
-    """A square a guess, redder the further off, over as many lines as it took."""
-    guesses = ''.join(c for c in share if c in SQUARES)[:32]
-    size, gap = (24, 5) if len(guesses) <= 6 else (17, 4)
-    return tiles(wrapped(guesses, 8), SQUARES, cx, cy, size, gap, 4) if guesses else None
+@dataclass(frozen=True)
+class Clock(Art):
+    """The time itself, for a game with no more to its result. The note is how
+    it was played, if the share says."""
+    result: str               # finds both, as groups named time and note
+
+    def draw(self, share, cx, cy):
+        found = re.search(self.result, share)
+        return found and shrunk(cx, cy, found['time'], 50, ACROSS - 20, 700, TEXT, 'middle')
+
+    def note(self, share):
+        found = re.search(self.result, share)
+        return found and (found['note'] or '')
 
 
-def _costcodle(share, cx, cy):
-    """A square a guess, for how close it was, and which way the price lay."""
-    guesses = re.findall(r'^(?:([⬆⬇])\ufe0f?([🟥🟨])|✅)', share, re.M)[:6]
-    out = ''
-    for i, (way, close) in enumerate(guesses):
-        x = cx + (i - (len(guesses) - 1) / 2) * 28.5
-        out += (rect(x - 12, cy - 12, 24, 24, SQUARES[close], 5) + arrow(x, cy, way == '⬆', INK)
-                if way else emoji(x, cy, '✅', 25))
-    return out or None
+# --- Emoji ----------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Symbols(Art):
+    """The share's own emoji, five to a line or all on one."""
+    marks: str                # finds them
+    one_line: bool = False
+    nothing: str = None       # the one that gets a dash
+
+    def draw(self, share, cx, cy):
+        most, per_row, size = (7, 7, 21) if self.one_line else (15, 5, 25)
+        marks = ''.join(re.findall(self.marks, share.replace('\ufe0f', ''), re.M))[:most]
+        out, rows = '', wrapped(marks, per_row)
+        for i, row in enumerate(rows):
+            y = cy + (i - (len(rows) - 1) / 2) * (size + 6)
+            for j, mark in enumerate(row):
+                x = cx + (j - (len(row) - 1) / 2) * (size + 2.5)
+                out += (rect(x - 4, y - 1.5, 8, 3, STEEL, 1.5) if mark == self.nothing
+                        else emoji(x, y, mark, size))
+        return out or None
 
 
-def _fermi(share, cx, cy):
-    rounds = re.findall(r'^\d\d ([↑↓]) ([\d.,]{1,9}×)', share, re.M)[:3]
-    out = ''
-    for i, (way, off) in enumerate(rounds):
-        y = cy + (i - 1) * 27
-        out += arrow(cx - 40, y, way == '↑', TEAL) + text(cx + 44, y, off, 20, 600, TEXT, 'end')
-    return out or None
+@dataclass(frozen=True)
+class Caption(Art):
+    """One big emoji over a few words of the share, for one without any marks."""
+    char: str
+    words: str                # finds them
 
-
-def _hints(share, cx, cy):
-    """A dot for each hint there was, the ones taken first: white for a nudge,
-    yellow for a letter."""
-    hints = ''.join(rows_of(share, HINTS, 1))[:28]
-    return tiles(wrapped(hints, 7), HINTS, cx, cy, 17, 5, 8.5) if hints else None
-
-
-def _ticks(share, cx, cy):
-    marks = re.search(r'[✅❌🟩🟧🟥]+', share)
-    return symbols(marks[0][:15], cx, cy, per_row=5, size=25) if marks else None
-
-
-def _catfishing(share, cx, cy):
-    rows = [ln for ln in share.splitlines() if '🐟' in ln or '🐈' in ln]
-    catch = ''.join(c for c in ''.join(rows) if ord(c) > 0x2FFF)
-    return symbols(catch[:10], cx, cy, per_row=5, size=24) if catch else None
-
-
-def _pips(share, cx, cy):
-    """The clock is the whole result, so what is left to show is how hard it was."""
-    level = re.search(r'Pips #\d+ (\w{1,12})', share)
-    return captioned('⏱', level[1], cx, cy) if level else None
-
-
-def _gerrymandle(share, cx, cy):
-    how = re.search(r'Perfect game|Used \d{1,3} hints?', share)
-    return captioned('⏱', how[0], cx, cy) if how and re.search(r'\d:\d\d', share) else None
-
-
-def _enclose(share, cx, cy):
-    """How much of the best pen there is, as a ring around the share's own medal."""
-    found = re.search(r'([^\w\s])\ufe0f?\s+(\d{1,3})%', share)
-    if not found:
-        return None
-    part, r = min(int(found[2]), 100) / 100, 36
-
-    def ring(color, of_it):
-        return (f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{color}" '
-                f'stroke-width="10" stroke-dasharray="{of_it * 2 * math.pi * r:.1f} 999" '
-                f'transform="rotate(-90 {cx} {cy})"/>')
-    return ring(TRACK, 1) + ring(GOLD if part == 1 else TEAL, part) + emoji(cx, cy, found[1], 32)
-
-
-def _climb(share, cx, cy):
-    """Where the climb got to: the line under the height."""
-    reached = re.search(r'\d m\b[^\n]*\n[^\w\n]*(\w[^\n]{0,27})', share)
-    return captioned('🏔', reached[1], cx, cy) if reached else None
-
-
-DRAWN = {'wordle': _wordle, 'connections': _connections, 'sports': _sports,
-         'krillion': _krillion, 'maptap': _maptap, 'chronophoto': _chronophoto,
-         'perceptle': _perceptle, 'sizeitup': _sizeitup, 'seldom': _seldom, 'farflung': _farflung,
-         'chainle': _chain, 'eraly': _eraly, 'dialed_color': _squares, 'dialed_color2': _squares,
-         'dialed_sound': _squares, 'bandle': _squares, 'biscuit': _squares, 'quizl': _squares,
-         'anthropeum': _squares, 'globle': _guesses, 'worldle': _guesses, 'flagle': _guesses,
-         'costcodle': _costcodle, 'fermi': _fermi, 'minutecryptic': _hints, 'travle': _ticks,
-         'guesstination': _ticks, 'hintercontinental': _ticks, 'pips': _pips,
-         'gerrymandle': _gerrymandle, 'enclose': _enclose, 'targonclimb': _climb,
-         'catfishing': _catfishing}
+    def draw(self, share, cx, cy):
+        found = re.search(self.words, share)
+        return found and (emoji(cx, cy - 10, self.char, 48)
+                          + shrunk(cx, cy + 32, found[1], 12.5, ACROSS, 500, MUTED, 'middle'))

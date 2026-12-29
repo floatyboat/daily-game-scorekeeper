@@ -128,7 +128,8 @@ def _place(rows, by_score):
 
 def show(r):
     """A result as the board prints it."""
-    metric, s, total = SPECS[r.game].metric, r.score, r.total
+    spec, s, total = SPECS[r.game], r.score, r.total
+    metric = spec.metric
     if metric == 'guesses':
         shown = 'X' if total and s > total else s
         return f'{shown}/{total}' if total else f'{shown}'
@@ -146,8 +147,8 @@ def show(r):
         return f'{s[0]:g}×'
     if metric in ('maptap', 'beat'):
         return f'{s[0]:,}'
-    if r.game == 'enclose':
-        return f'{s}%'
+    if spec.unit:
+        return f'{s}{spec.unit}'
     if total and total <= 10:
         return f'{s:g}/{total}'
     return f'{s:g}' if isinstance(s, float) else f'{s:,}'
@@ -208,15 +209,15 @@ def number(r):
 
 
 def show_average(game, value):
-    metric = SPECS[game].metric
+    metric, unit = SPECS[game].metric, SPECS[game].unit
     if metric in ('time', 'timed_win'):
         return _mmss(round(value))
     if metric == 'travle':
         return f'+{value:.1f}'
     if metric == 'fermi':
         return f'top {round(value)}%'
-    if game == 'enclose':
-        return f'{value:.1f}%'
+    if unit:
+        return f'{value:.1f}{unit}'
     if metric in ('guesses', 'connections', 'cryptic') or value < 10:
         return f'{value:.2f}'
     return f'{value:.1f}' if value < 100 else f'{round(value):,}'

@@ -7,6 +7,9 @@ from collections import defaultdict, Counter, namedtuple
 from dataclasses import dataclass
 from typing import NamedTuple
 
+import share_art
+from draw import GOLD, GREEN, GREY, ORANGE, PURPLE, RED, STEEL, TRACK
+
 # Accent color constants (Discord integer colors) for the scoreboard containers.
 # The accent is a container's left bar; it costs nothing against the component
 # and code-point caps. Warm gold leads (points), vivid teal carries the scored
@@ -520,6 +523,8 @@ def get_connections_results(content):
 @dataclass
 class GameSpec:
     """A game's complete definition -- THE single place to add or change a game.
+    Whatever is specific to one game goes here, never in a list of games or a
+    check for one elsewhere.
 
     build_games() resolves each spec into a Game for a given reference date:
       puzzle(reference_date)          -> displayed puzzle number (int) or label (str)
@@ -527,7 +532,11 @@ class GameSpec:
       parse(match, content)           -> (score, metadata) once the pattern matches;
                                          return (None, {}) to decline and let other
                                          games try the same message
+    The pictures (boards.py) draw each result by its
+      art       one of share_art's types of drawing, told what to look for in
+                this game's shares
     Optional:
+      unit      what follows a score in the pictures (Enclose's %)
       total_key puzzle_numbers slot whose value overrides `total` (bandle and
                 minute cryptic read their total off the message); parse must
                 emit it in its metadata
@@ -576,6 +585,8 @@ class GameSpec:
     puzzle: object              # callable(reference_date) -> int | str
     pattern: object             # callable(reference_date, puzzle) -> re.Pattern
     parse: object               # callable(match, content) -> (score, metadata)
+    art: share_art.Art
+    unit: str = ''
     needs_timestamp: bool = False
     total_key: str = None       # puzzle_numbers key that overrides `total`
     disabled: bool = False
@@ -980,7 +991,8 @@ def _geographido_oracle(name):
 # may claim the same message, or which game counts it would depend on what a
 # server plays. The scoreboard sorts by its own play order at render time.
 #
-# Adding a game is one entry here and nothing else. Discord's payload caps bound
+# Adding a game is one entry here and nothing else, unless its share calls for a
+# type of drawing that share_art doesn't have. Discord's payload caps bound
 # what this list feeds (setup_panel.check_limits refuses a deploy past them):
 # the /setup game pages list ten games a page, the forms that change a setting
 # across every game are menus of 25 options at most (two to a setting past 25
@@ -995,6 +1007,7 @@ GAME_SPECS = [
         puzzle=lambda ref: (ref - datetime(2023, 6, 12)).days + 1,
         pattern=lambda ref, n: re.compile(rf'Connections.*?Puzzle #{n}', re.IGNORECASE | re.DOTALL),
         parse=lambda m, c: (get_connections_results(c), {}),
+        art=share_art.Groups('🟨🟩🟦🟪'),
     ),
     GameSpec(
         key='bandle', emoji='🎵', title='Bandle', metric='guesses',
@@ -1003,6 +1016,7 @@ GAME_SPECS = [
         puzzle=lambda ref: (ref - datetime(2022, 8, 18)).days + 1,
         pattern=lambda ref, n: re.compile(rf'Bandle #{n} (\d+|x)/(\d+)', re.IGNORECASE),
         parse=_parse_bandle,
+        art=share_art.Squares(),
     ),
     GameSpec(
         key='sports', emoji='🏈', title='Sports Connections', metric='connections',
@@ -1011,6 +1025,7 @@ GAME_SPECS = [
         puzzle=lambda ref: (ref - datetime(2024, 9, 24)).days + 1,
         pattern=lambda ref, n: re.compile(rf'Connections: Sports Edition.*? #{n}', re.IGNORECASE | re.DOTALL),
         parse=lambda m, c: (get_connections_results(c), {}),
+        art=share_art.Groups('🟡🟢🔵🟣', dots=True),
     ),
     GameSpec(
         key='pips', emoji='🎲', title='Pips', metric='time',
@@ -1019,6 +1034,7 @@ GAME_SPECS = [
         puzzle=lambda ref: (ref - datetime(2025, 8, 18)).days + 1,
         pattern=lambda ref, n: re.compile(rf'Pips #{n} Hard', re.IGNORECASE),
         parse=_parse_pips,
+        art=share_art.Clock(r'Pips #\d+ (?P<note>\w{1,12})\W+(?P<time>\d{1,3}:\d\d)'),
     ),
     GameSpec(
         key='maptap', emoji='🎯', title='MapTap', metric='maptap',
@@ -1031,6 +1047,7 @@ GAME_SPECS = [
         # reads like this one's whenever the short month is the whole name.
         pattern=lambda ref, n: re.compile(rf'(.*)MapTap(?! Challenge)(.*){ref.strftime("%B")} {ref.day}', re.IGNORECASE),
         parse=_parse_maptap,
+        art=share_art.Columns(of=100),
     ),
     GameSpec(
         key='chronophoto', emoji='📷', title='Chronophoto', metric='score',
@@ -1043,6 +1060,7 @@ GAME_SPECS = [
             rf"I got a score of (\d+) on today's Chronophoto: {_chronophoto_date(ref)}",
             re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Columns(of=1000, rounds=r'Round \d: (\d{1,4})\b'),
     ),
     GameSpec(
         key='globle', emoji='🌍', title='Globle', metric='guesses',
@@ -1051,6 +1069,7 @@ GAME_SPECS = [
         puzzle=lambda ref: f'{ref.strftime("%B")} {ref.day}',
         pattern=lambda ref, n: re.compile(r"I guessed today['’]s Globle in (\d+) tr", re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Guesses(),
     ),
     GameSpec(
         key='worldle', emoji='🗺️', title='Worldle', metric='guesses',
@@ -1059,6 +1078,7 @@ GAME_SPECS = [
         puzzle=lambda ref: f'{ref.strftime("%B")} {ref.day}',
         pattern=lambda ref, n: re.compile(r"I guessed today['’]s Worldle in (\d+) tr", re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Guesses(),
     ),
     GameSpec(
         key='flagle', emoji='🏁', title='Flagle', metric='guesses',
@@ -1067,6 +1087,7 @@ GAME_SPECS = [
         puzzle=lambda ref: f'{ref.strftime("%B")} {ref.day}',
         pattern=lambda ref, n: re.compile(r"I guessed today['’]s Flag in (\d+) tr", re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Guesses(),
     ),
     GameSpec(
         key='quizl', emoji='⁉️', title='Quizl', metric='score',
@@ -1075,6 +1096,7 @@ GAME_SPECS = [
         puzzle=lambda ref: (ref - datetime(2022, 3, 16)).days + 1,
         pattern=lambda ref, n: re.compile(rf'Quizl#{n}', re.IGNORECASE),
         parse=_parse_quizl,
+        art=share_art.Squares(),
     ),
     GameSpec(
         key='wordle', emoji='📗', title='Wordle', metric='guesses',
@@ -1083,6 +1105,8 @@ GAME_SPECS = [
         puzzle=lambda ref: (ref - datetime(2021, 6, 19)).days,
         pattern=lambda ref, n: re.compile(rf'Wordle\s+{_wordle_number(n)}\s+([1-6X])/6', re.IGNORECASE),
         parse=_parse_wordle,
+        art=share_art.Grid({'🟩': '#538D4E', '🟨': '#B59F3B', '⬛': '#3A3A3C', '⬜': '#3A3A3C'},
+                           across=5, down=6),
     ),
     GameSpec(
         key='travle', emoji='✈️', title='Travle', metric='travle',
@@ -1091,6 +1115,7 @@ GAME_SPECS = [
         puzzle=lambda ref: (ref - datetime(2022, 12, 15)).days + 1,
         pattern=lambda ref, n: re.compile(rf'#travle\s+#{n}\s+(?:\+(\d+)|\((\d+)\s+away\))(?:[^\n]*?\((\d+)\s+hints?\))?[^\n]*(?:\n([^\n]*))?', re.IGNORECASE),
         parse=_parse_travle,
+        art=share_art.Symbols('[✅❌🟩🟧🟥]+'),
     ),
     GameSpec(
         key='dialed_color', emoji='🎨', title='Color', metric='score',
@@ -1100,6 +1125,7 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(r'dialed\.gg/(?:color)?\?\S*&s=(\d+(?:\.\d+)?)',
                                           re.IGNORECASE),
         parse=lambda m, c: (float(m.group(1)), {}),
+        art=share_art.Squares(),
     ),
     GameSpec(
         key='dialed_sound', emoji='🔊', title='Sound', metric='score',
@@ -1108,6 +1134,7 @@ GAME_SPECS = [
         puzzle=lambda ref: f'{ref.strftime("%B")} {ref.day}',
         pattern=lambda ref, n: re.compile(r'dialed\.gg/sound\?\S*&s=(\d+(?:\.\d+)?)', re.IGNORECASE),
         parse=lambda m, c: (float(m.group(1)), {}),
+        art=share_art.Squares(),
     ),
     GameSpec(
         key='dialed_color2', emoji='🎭', title='Color-Toon', metric='score',
@@ -1116,14 +1143,16 @@ GAME_SPECS = [
         puzzle=lambda ref: f'{ref.strftime("%B")} {ref.day}',
         pattern=lambda ref, n: re.compile(r'dialed\.gg/color2\?\S*&s=(\d+(?:\.\d+)?)', re.IGNORECASE),
         parse=lambda m, c: (float(m.group(1)), {}),
+        art=share_art.Squares(),
     ),
     GameSpec(
         key='enclose', emoji='🐴', title='Enclose', metric='score',
-        total=100, url='https://enclose.horse',
+        total=100, unit='%', url='https://enclose.horse',
         breakpoints=(95, 90),       # 100 is aced
         puzzle=lambda ref: (ref - datetime(2025, 12, 30)).days + 1,
         pattern=lambda ref, n: re.compile(rf'enclose\.horse Day {n}\b.*?(\d+)%', re.IGNORECASE | re.DOTALL),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Ring(r'([^\w\s])\ufe0f?\s+(\d{1,3})%'),
     ),
     GameSpec(
         key='minutecryptic', emoji='🧩', title='Minute Cryptic', metric='cryptic',
@@ -1149,6 +1178,7 @@ GAME_SPECS = [
             + r'(.*?)(\d+)\s+hints?\b',
             re.IGNORECASE | re.DOTALL),
         parse=_parse_minutecryptic,
+        art=share_art.Dots({'⚪': '#E9EFF2', '🟡': '#F0C541', '🟣': '#9C6ADE'}),
     ),
     GameSpec(
         key='gerrymandle', emoji='🗳️', title='Gerrymandle', metric='timed_win',
@@ -1164,6 +1194,9 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(rf'Gerrymandle #{n}\s+(Won|Tied|Lost)\b([^\n]*)',
                                           re.IGNORECASE),
         parse=_parse_gerrymandle,
+        # A win alone is its time: a tie or a loss has nothing to draw.
+        art=share_art.Clock(r'Won\b[^\n]* in (?P<time>[\d:]{4,8})!?'
+                            r'(?:\n\W*(?:Used )?(?P<note>Perfect game|\d{1,3} hints?))?'),
     ),
     GameSpec(
         key='krillion', emoji='🦐', title='Krillion', metric='score',
@@ -1185,6 +1218,7 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(rf'Krillion #{n} 🦐\s*\n\s*(\d+)',
                                           re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Symbols('^[🌟🦑🏮🐟🫧⬛]+$', one_line=True, nothing='⬛'),
     ),
     GameSpec(
         key='fermi', emoji='⚛️', title='Fermi', metric='fermi',
@@ -1215,6 +1249,7 @@ GAME_SPECS = [
             rf'(\d[\d,]*(?:\.\d+)?)×\s*score(?:[\s·]*top\s*<?\s*(\d+(?:\.\d+)?)%)?',
             re.IGNORECASE | re.DOTALL),
         parse=_parse_fermi,
+        art=share_art.Arrows(r'^\d\d ([↑↓]) (\d[\d,]{0,8}(?:\.\d{1,2})?)×'),
     ),
     GameSpec(
         key='sizeitup', emoji='📏', title='Size It Up', metric='score',
@@ -1254,6 +1289,7 @@ GAME_SPECS = [
             rf'Size It Up\s*(?:(?:#{n}|{ref.strftime("%Y-%m-%d")})\s*Score:|Overall Score)\s*(\d+)',
             re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Bars(),
     ),
     GameSpec(
         key='chainle', emoji='⛓️', title='Chainle', metric='beat',
@@ -1285,6 +1321,7 @@ GAME_SPECS = [
         # number alone is what keeps one off today's board.
         pattern=lambda ref, n: re.compile(rf'Chainle #{n}\b\s*·?\s*(\d[\d,]*)', re.IGNORECASE),
         parse=_parse_chainle,
+        art=share_art.LinkedSquares(),
     ),
     GameSpec(
         key='costcodle', emoji='🛒', title='Costcodle', metric='guesses',
@@ -1302,6 +1339,7 @@ GAME_SPECS = [
         # number that starts counting from the day before.
         pattern=lambda ref, n: re.compile(rf'Costcodle #{n} ([1-6X])/6', re.IGNORECASE),
         parse=_parse_costcodle,
+        art=share_art.Steps(r'^(?:([⬆⬇])\ufe0f?([🟥🟨])|✅)'),
     ),
     GameSpec(
         key='seldom', emoji='🦄', title='Seldom', metric='golf',
@@ -1333,6 +1371,7 @@ GAME_SPECS = [
             rf'Seldom #{n}\b.*?^(\d+)(?: \([^)\n]*\))?\s*$',
             re.IGNORECASE | re.DOTALL | re.MULTILINE),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Bars({'🟨': GOLD, '🟧': ORANGE, '⬜': STEEL, '⬛': TRACK}, solid=True),
     ),
     GameSpec(
         key='farflung', emoji='🧭', title='Farflung', metric='score',
@@ -1361,6 +1400,8 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(rf'Farflung #{n}\b\s*·?\s*(\d[\d,]*)\s*/',
                                           re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1).replace(',', '')), {}),
+        art=share_art.RankedSquares({'Miss': None, 'Common': GREY, 'Uncommon': GREEN, 'Rare': RED,
+                                     'Elusive': PURPLE, 'Farflung': GOLD}),
     ),
     GameSpec(
         key='eraly', emoji='⏳', title='Eraly', metric='score',
@@ -1392,6 +1433,7 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(rf'Eraly #{n}(?: 🎃)? ·[^/]*?(\d+)/',
                                           re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.TitledSquares(r'travelled to ([\w ]{1,12})'),
     ),
     GameSpec(
         key='perceptle', emoji='👁️', title='Perceptle', metric='score',
@@ -1419,6 +1461,7 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(rf'Perceptle #{n}\b[^\n(]*\((\d+)\)',
                                           re.IGNORECASE),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Columns(of=100),
     ),
     GameSpec(
         key='biscuit', emoji='🏒', title='Biscuit', metric='score',
@@ -1457,6 +1500,7 @@ GAME_SPECS = [
             rf'BISCUIT #{n}(?:\s*[—–-]\s*|\s+)(\d+)\s*/\s*\d+\s*([^\n]*)', re.IGNORECASE),
         parse=lambda m, c: ((None, {}) if 'no clock' in m.group(2).lower()
                             else (int(m.group(1)), {})),
+        art=share_art.Squares(),
     ),
     GameSpec(
         key='targonclimb', emoji='🏔️', title='Targon Climb', metric='beat',
@@ -1485,6 +1529,7 @@ GAME_SPECS = [
         pattern=lambda ref, n: re.compile(rf'Targon Climb #{n}\b\s*·?\s*(\d[\d,]*)\s*m\b',
                                           re.IGNORECASE),
         parse=_parse_targonclimb,
+        art=share_art.Caption('🏔', r'\d m\b[^\n]*\n[^\w\n]*(\w[^\n]{0,40})'),
     ),
     GameSpec(
         key='catfishing', emoji='🐈', title='Catfishing', metric='score',
@@ -1513,6 +1558,7 @@ GAME_SPECS = [
             rf'catfishing(?:\.net|\s+dot\s+net)>?\s*\\?#{n}\s*-\s*(\d+(?:\.\d+)?)\s*/',
             re.IGNORECASE),
         parse=_parse_catfishing,
+        art=share_art.Symbols('[\u2600-\u27bf\U0001f300-\U0001faff]{5,}'),
     ),
     GameSpec(
         key='anthropeum', emoji='🏺', title='Anthropeum', metric='beat',
@@ -1542,6 +1588,7 @@ GAME_SPECS = [
             rf'({_LOCALE_NUMBER})(?:\s*·\s*top\s+(\d+)%)?',
             re.IGNORECASE),
         parse=_parse_anthropeum,
+        art=share_art.Squares(),
     ),
     GameSpec(
         key='guesstination', emoji='🧳', title='Guesstination', metric='score',
@@ -1562,6 +1609,7 @@ GAME_SPECS = [
         # its posting window. The site turns the day over at midnight New York.
         pattern=lambda ref, n: _geographido_oracle('Guesstination'),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Symbols('[✅❌]+'),
     ),
     GameSpec(
         key='hintercontinental', emoji='🌐', title='Hintercontinental', metric='score',
@@ -1580,6 +1628,7 @@ GAME_SPECS = [
         # window the same way.
         pattern=lambda ref, n: _geographido_oracle('Hintercontinental'),
         parse=lambda m, c: (int(m.group(1)), {}),
+        art=share_art.Symbols('[✅❌]+'),
     ),
 ]
 
