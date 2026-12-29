@@ -66,7 +66,8 @@ PERM_MANAGE_GUILD = 0x20
 
 # What the bot has to hold in each channel it is pointed at, by the setting that
 # points it there (store.CHANNEL_FIELDS). Results are read from the first three,
-# the replies to them are the only thing posted in an extra scores channel, and
+# and from the last two only the bot's own picture, to post it again further down.
+# The replies to results are the only thing posted in an extra scores channel, and
 # every other one is posted a picture. /setup refuses a channel short of these,
 # and the daily lambda names what the board channel lacks when it refuses a post.
 PERM_VIEW_CHANNEL = 0x400
@@ -79,8 +80,8 @@ CHANNEL_NEEDS = {
     store.BOARD_CHANNEL: _READ | _POST_PICTURES,
     store.STICKY_CHANNEL: _READ | _POST_PICTURES,
     store.EXTRA_INPUTS: _READ | PERM_SEND_MESSAGES,
-    store.LIVE_CHANNEL: _POST_PICTURES,
-    store.LEADERBOARD_CHANNEL: _POST_PICTURES,
+    store.LIVE_CHANNEL: _READ | _POST_PICTURES,
+    store.LEADERBOARD_CHANNEL: _READ | _POST_PICTURES,
 }
 # Each of those by the name Discord's channel settings give it, in their order.
 PERMISSION_NAMES = {

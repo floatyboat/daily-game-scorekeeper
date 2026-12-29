@@ -20,7 +20,7 @@ from scoreboard import (
     GAMES_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID, STICKY_HEADING,
 )
 import commentary
-from pictures import keep_posted, live_scores, post_silently
+from pictures import keep_posted, live_scores, post_silently, settle
 from server_day import read_day
 import store
 
@@ -628,8 +628,10 @@ def lambda_handler(event, context):
     listener (listener_lambda) has heard something there, or for every guild
     with either, on the schedule.
 
-    {'guild_id': ...} is the listener's call. A pass that fails is the
-    listener's to run again, so it raises.
+    {'guild_id': ...} is the listener's call. 'scores' and 'pictures' say whether to
+    go over what has been posted and whether to move the pictures back below it,
+    both unless told otherwise. A pass that fails is the listener's to run again, so
+    it raises.
 
     The schedule does the rounds only while no listener is on watch, and stops
     where it is once one comes on, or a guild could get two passes at once. The
@@ -658,8 +660,12 @@ def lambda_handler(event, context):
         cfg = store.get_config(event['guild_id'])
         if not (cfg and store.keeps_live(cfg)):
             return {'statusCode': 200, 'body': json.dumps('nothing to keep live there')}
-        started = time.monotonic()
-        result = run_guild(cfg, changed=True)
+        started, did = time.monotonic(), []
+        if event.get('scores', True):
+            did.append(run_guild(cfg, changed=True))
+        if event.get('pictures', True):
+            did.append(f'pictures: {settle(_session, cfg)}')
+        result = ', '.join(did)
         log_pass(cfg['guild_id'], result, started)
         return {'statusCode': 200, 'body': json.dumps(result)}
 

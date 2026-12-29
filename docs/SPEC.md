@@ -12,8 +12,8 @@ deployment serves any number of servers; all per-server configuration lives in t
 | Lambda | Module | Trigger | Role |
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); then the leaderboard channel's picture, once there is a new day for it (see The picture channels); and once every guild is done, whatever is due to be erased (see Erasing); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
-| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next takes over | Stays connected to Discord around the clock, and has the sticky lambda go over a server whenever something is posted in one of its scores channels (see Listening) |
-| `daily-game-sticky` | `src/sticky_lambda.py` | The listener, one server at a time; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for every server while no listener is on watch | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), and keeps the live scores channel's picture on today so far, sticky or no sticky (see The picture channels) |
+| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next takes over | Stays connected to Discord around the clock, and has the sticky lambda go over a server whenever something is posted in one of its scores channels, or somebody posts below one of its pictures (see Listening) |
+| `daily-game-sticky` | `src/sticky_lambda.py` | The listener, one server at a time; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for every server while no listener is on watch | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), keeps the live scores channel's picture on today so far, sticky or no sticky, and puts that picture and the leaderboard's back at the bottom of their channels when somebody has posted below them (see The picture channels) |
 | `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/leaderboard`, `/settings`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
 Shared modules: `game_parser.py` (game specs, parsing, scoring, the board in words),
@@ -194,8 +194,8 @@ few enough values is a menu, anything else a text box.
 | `minimum_players` | Board | `1` | Games with fewer players are hidden and score nobody |
 | `rotation_off_mode` | Board | `shown` | Board display of off-rotation plays: `shown` below the scored games, or `hidden` |
 | `pin_keep_days` | Board | `30` | Days of boards kept pinned (1–`PIN_CAP`); older ones are unpinned |
-| `live_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with today's scoreboard, updated as results come in; unset, there is none — see The picture channels |
-| `leaderboard_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with the leaderboard, redrawn for each new day on record; unset, there is none — see The picture channels |
+| `live_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with today's scoreboard at its bottom, updated as results come in; unset, there is none — see The picture channels |
+| `leaderboard_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with the leaderboard at its bottom, redrawn for each new day on record; unset, there is none — see The picture channels |
 | `rotation_count` | Rotation | `5` | Games in the daily rotation, fixed games included; the upper bound is `len(GAME_SPECS)` (currently 33), so adding a game widens it; the form offers a menu while the values fit in one (25 games or fewer) and a text box past that, as now, and reads either shape back |
 | `rotation_mode` | Rotation | `swap` | `swap` replaces under-played members, `random` re-draws daily |
 | `rotation_keep_players` | Rotation | `5` | Swap threshold to hold a seat: a scored game under it rotates out |
@@ -251,9 +251,9 @@ locked or deleted costs only its own results. The live scores and leaderboard ch
 are never read: a result posted in one counts only if it is a scores channel too.
 
 A channel is checked before it is saved (`resolve_channel`), a first `/setup`'s included,
-against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel and Send
-Messages in every one of them, Read Message History in the ones it reads, and Attach Files
-in the ones it posts pictures in, which is all but the extra scores channels. What
+against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages
+and Read Message History in every one of them, and Attach Files in the ones it posts
+pictures in, which is all but the extra scores channels. What
 the bot holds is worked out the way Discord does, from the guild's roles, the bot's, and
 the channel's overwrites (`scoreboard.missing_permissions`), and a channel short of
 anything is refused with the permissions to grant, rather than going dark later. The
@@ -1116,9 +1116,23 @@ into a PNG by resvg, one small wheel and no browser.
   it: that one is drawn again, or deleted when there is nothing to put in its place. The
   message follows its setting: a new channel moves it, clearing the channel deletes it, and
   one somebody has deleted comes back with the next update. The record is swapped with a
-  conditional write, so of two runs that both post, the later one takes its own back down.
-  Until a day's first result the live scores show the last board posted, copied out of its
-  message, unless somebody on it has opted out since.
+  conditional write, so of two runs that both post, the later one takes its own back down
+  and leaves the update to the next run. Until a day's first result the live scores show the
+  last board posted, copied out of its message, unless somebody on it has opted out since.
+  Discord takes three quick edits to a message over an hour old and then about one every six
+  seconds (error 30046), which passes ten seconds apart stay under.
+- **Back to the bottom** (`pictures.settle`). A message can't move, so once somebody has
+  posted below a picture it is posted again, silently, and the old message is deleted, as
+  the sticky is in its channel. That waits until nobody has posted there for fifteen
+  seconds (see Listening), so a conversation is followed by one move and not broken up by
+  several. The channel's `last_message_id` says whether there is anything to move, so what
+  people post there is never read, and the picture is copied out of its own message, so
+  nothing is drawn again. A result that lands while people talk is in the picture within
+  seconds, wherever it is by then. Whatever people have added to the old message, such as a
+  reaction or a pin, goes with it. Two pictures in one channel each count the other as part
+  of the bottom, or they would take turns for ever. A picture in the sticky's channel stays
+  where it was posted: only one message can be at the bottom, and there it is the sticky,
+  which `/setup` says when such a channel is picked.
 
 ## Commands
 
@@ -1268,17 +1282,24 @@ result by seconds, and a server where nothing happens costs next to nothing.
     the daily lambda's record of a board posted or a rotation drawn.
   - Each new hour on the server's clock, which is when its day can start and the
     commentary's window opens, and which picks up whatever the others let through.
+  - The end of a conversation below one of its pictures: fifteen seconds without another
+    message from anybody. Only the pictures are gone over then (see The picture channels).
+    What another bot posts there waits for the new hour's pass, or two bots that each keep a
+    message at the bottom would take turns for ever.
 - **Running one.** The listener invokes the sticky lambda with `{'guild_id': ...}` and waits
-  for the answer. A server gets one pass at a time, ten seconds apart at least, and no more
-  than three run at once, since the account runs ten lambdas at most, clicks included. A
-  pass that fails, or can't update the live scores, gets another after a minute, then after
-  two, four and so on up to an hour.
+  for the answer. With `'pictures': false` in there too the pass leaves the pictures where
+  they are, because people are talking below one, and with `'scores': false` it does nothing
+  but put them back, because their having stopped is all that has happened. A server gets one
+  pass at a time, ten seconds apart at least, and no more than three run at once, since the
+  account runs ten lambdas at most, clicks included. A pass that fails, or can't update the
+  live scores, gets another after a minute, then after two, four and so on up to an hour.
 - **Nobody on watch.** The sticky lambda also has a schedule of its own, every minute. While a
   listener is on watch (`store.someone_listening`), all that does is keep the function warm.
   With the listener broken, switched off or cut off from Discord, it goes over every server
   itself, and asks again before each one, so that it stops where it is once a listener is
   back. A probe skips the settled ones: it reads one message per scores channel, and stops
-  there if that is still the one the last pass left.
+  there if that is still the one the last pass left. The pictures are kept up to date
+  meanwhile, but stay where they are.
 - **The table out of reach.** A listener carries on through an outage and keeps trying, but
   starts no pass until it has extended its watch and read the settings again. So whatever it
   has running is over by the time the watch runs out. The table itself refuses the watch to
@@ -1307,10 +1328,10 @@ result by seconds, and a server where nothing happens costs next to nothing.
   any hour. The day it tracks is whichever one `reference_date` says is open, so it rolls
   over to "No scores yet today" at each guild's **day start** rather than waiting for the
   board. It reads every scores channel and settles the sticky in its own. A guild with a
-  live scores channel gets the pass with or without a sticky. The Yesterday button links
-  the newest board in the board channel, wherever the sticky lives. Between day start and
-  a later post hour that board still covers the day before the one being tracked, so the
-  button is dropped until `last_posted_day` reaches that day.
+  live scores or leaderboard channel gets the pass with or without a sticky. The Yesterday
+  button links the newest board in the board channel, wherever the sticky lives. Between day
+  start and a later post hour that board still covers the day before the one being tracked,
+  so the button is dropped until `last_posted_day` reaches that day.
 - Link-preview suppression rides on that pass: each message the sticky counts, in whichever
   scores channel, also gets its
   embeds flagged away when its game has `game_strip_previews` on (every game, by default).
@@ -1460,8 +1481,9 @@ write so much an hour and the boards come first, and never on a test run.
 - Compute: Lambda's always-free 400,000 GB-seconds a month are nearly all the listener's. It
   never stops, so at 128 MB it takes 335,000 of them in a 31-day month, and about 5,000 more
   for the seconds two of them overlap at each hand-over. A guild costs about 1,000 for the
-  pass every hour gives it, and 2 or 3 each time somebody posts. Past the free tier, 10,000
-  GB-seconds are about $0.17.
+  pass every hour gives it, 2 or 3 each time somebody posts, and about 1 each time a picture
+  goes back to the bottom of its channel. Past the free tier, 10,000 GB-seconds are about
+  $0.17.
 - Capacity: 5/5 provisioned covers the daily write burst, the listener's reads, and
   interaction clicks, with burst credits absorbing spikes. The listener reads its own item
   every three seconds and the configs twice a minute, about 0.4 units a second. The one
