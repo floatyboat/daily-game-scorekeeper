@@ -209,7 +209,7 @@ few enough values is a menu, anything else a text box.
 | `to_erase` | — | — | Those of them the hourly run has yet to erase |
 | `last_call_muted` | — | — | Players the last call names without pinging, by their own choice on `/settings` |
 | `board_refused_since` | — | — | Set when the sticky's channel is told the board channel refuses the bot, cleared once a post goes through there again: one note per refusal — see Scheduling |
-| `live_message`, `leaderboard_message` | — | — | The message each picture channel keeps its picture in: its channel, its id and a key for what it shows — see The picture channels |
+| `live_message`, `leaderboard_message` | — | — | The message each picture channel keeps its picture in: its channel, its id, a key for what it shows and who had opted out when it was drawn — see The picture channels |
 | `rotation_day` | — | — | The day the stored rotation governs (set_rotation, real runs only) |
 | `rotation_games` | — | — | The rotation drawn for that day, as game keys |
 | `rotation_prev_day` | — | — | The day the displaced rotation governed — the board scores that day hours after the new draw lands |
@@ -1102,14 +1102,14 @@ into a PNG by resvg, one small wheel and no browser.
   channel of their own (`pictures.keep_posted`), off until one is picked in `/setup`.
   Editing it notifies nobody. The table remembers the message with a key for what it shows,
   so a pass with nothing new sends nothing: for the live scores the key is the drawing
-  itself, faces included, and for the leaderboard the day it runs through and the players
-  who have opted out of it. The message follows its setting: a new channel moves it, clearing
-  the channel deletes it, and one somebody has deleted comes back with the next update. It
-  is deleted too when nothing is left to show, as when the only players on it have opted out.
-  The record is swapped with a conditional write, so of two runs that both post, the later
-  one takes its own back down.
+  itself, faces included, and for the leaderboard the day it runs through. It remembers
+  too who had opted out when the picture was drawn, because anybody who has since may be on
+  it: that one is drawn again, or deleted when there is nothing to put in its place. The
+  message follows its setting: a new channel moves it, clearing the channel deletes it, and
+  one somebody has deleted comes back with the next update. The record is swapped with a
+  conditional write, so of two runs that both post, the later one takes its own back down.
   Until a day's first result the live scores show the last board posted, copied out of its
-  message.
+  message, unless somebody on it has opted out since.
 
 ## Commands
 

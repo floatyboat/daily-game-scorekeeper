@@ -503,7 +503,8 @@ def run_live_scores(so_far, board, force):
     Test runs post the picture and record nothing. Returns a note."""
     cfg = so_far.cfg
     channel = cfg[store.LIVE_CHANNEL]
-    showing = live_scores(_session, so_far.board(), so_far.roster, board) if channel else None
+    showing = live_scores(_session, so_far.board(), so_far.roster, board,
+                          cfg['opted_out']) if channel else None
     if not force:
         return f'live scores: {keep_posted(_session, cfg, store.LIVE_CHANNEL, showing)}'
     if showing is None:

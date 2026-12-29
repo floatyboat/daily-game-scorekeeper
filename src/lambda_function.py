@@ -668,8 +668,7 @@ def commentary_tick(cfg, is_test, test_channel_id, samples=False):
 
 def leaderboard_tick(cfg, is_test, test_channel_id):
     """Keep the leaderboard channel's picture through the last day on record. It
-    is drawn once for each, and again when somebody opts out or comes back, so on
-    most ticks there is nothing to do.
+    is drawn once for each, so on most ticks there is nothing to do.
 
     The config is read again, because the board stage may only just have moved
     last_finalized_day on; a read too soon to see that leaves it to the next
@@ -680,9 +679,8 @@ def leaderboard_tick(cfg, is_test, test_channel_id):
     if not end:
         return 'leaderboard: waiting for a first day'
     if not is_test:
-        showing = Showing(' without '.join([end, *cfg['opted_out']]),
-                          lambda: server_leaderboard(_session, cfg))
-        did = keep_posted(_session, cfg, store.LEADERBOARD_CHANNEL, showing)
+        did = keep_posted(_session, cfg, store.LEADERBOARD_CHANNEL,
+                          Showing(end, lambda: server_leaderboard(_session, cfg)))
         return f'leaderboard: {did}'
     picture = server_leaderboard(_session, cfg)
     if picture is None:

@@ -474,9 +474,10 @@ CONFIG_FIELDS = [
     ConfigField('board_refused_since'),
 
     # The message each picture channel keeps its picture in: the channel it is
-    # in, its id, and a key for what it shows (pictures.keep_posted). Written by
-    # the one pass that keeps it, the sticky lambda's for the live scores and
-    # the daily lambda's for the leaderboard.
+    # in, its id, a key for what it shows, and who had opted out when it was
+    # drawn (pictures.keep_posted). Written by the one pass that keeps it, the
+    # sticky lambda's for the live scores and the daily lambda's for the
+    # leaderboard.
     ConfigField('live_message'),
     ConfigField('leaderboard_message'),
 
