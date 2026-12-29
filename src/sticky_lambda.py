@@ -14,7 +14,7 @@ from game_parser import (
 )
 from scoreboard import (
     DISCORD_API_BASE, FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS,
-    make_session, fetch_messages, fetch_channels, fetch_day, merged, reference_date,
+    make_session, fetch_messages, fetch_day, merged, reference_date,
     is_scoreboard_message, is_sticky_message, is_wordle_recap, safe_guild_id,
     guild_aggs, send_commentary,
     GAMES_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID, STICKY_HEADING,
@@ -536,6 +536,8 @@ def run_guild(cfg, force=False):
     # left there" -- the settled sticky, in the sticky's own -- also proves the
     # parse could not have changed: no new plays, same window, same games. So
     # the full fetches, the regex pass, and the streak read are all skipped.
+    # It looks back exactly as far as the pass did (fetch_day), or a channel
+    # nobody has posted in for days would look new to it every minute.
     # Bounded by PROBE_MAX_AGE so what a head probe can't see (an edit or
     # deletion of an older message, a changed avatar) still heals within
     # minutes rather than waiting on the next new message. The record of a
@@ -547,7 +549,8 @@ def run_guild(cfg, force=False):
     state = None if force else _probe_state.get(gid)
     if state and state['fingerprint'] == fingerprint \
             and state['expires'] > time.monotonic() \
-            and newest_ids(fetch_channels(_session, channels, limit=1)) == state['newest']:
+            and state['newest'] == newest_ids(fetch_day(
+                _session, channels, today, tz, cfg['hours_after_midnight'], limit=1)):
         return PROBE_UNCHANGED
     _probe_state.pop(gid, None)
 
