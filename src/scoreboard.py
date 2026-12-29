@@ -495,15 +495,15 @@ def fetch_channels(session, channel_ids, limit=100, since=None):
     return by_channel
 
 
-def fetch_day(session, channel_ids, ref_date, tz, hours_after_midnight):
+def fetch_day(session, channel_ids, ref_date, tz, hours_after_midnight, limit=DAY_READ_CAP):
     """fetch_channels for ref_date's results: each channel's messages from
     READ_LEAD before the day opens up to now, since a result posted late counts
     too, and at most DAY_READ_CAP of them. Reading back to a moment rather
     than a count is what reads a busy channel and a quiet one each exactly as
-    far back as the day needs."""
+    far back as the day needs. A smaller limit gives only the newest of what
+    the whole read would."""
     opens = ref_date.replace(hour=hours_after_midnight, tzinfo=tz)
-    by_channel = fetch_channels(session, channel_ids, limit=DAY_READ_CAP,
-                                since=opens - READ_LEAD)
+    by_channel = fetch_channels(session, channel_ids, limit=limit, since=opens - READ_LEAD)
     for channel_id, messages in by_channel.items():
         if len(messages) >= DAY_READ_CAP:
             print(f'channel {channel_id}: read stopped at {DAY_READ_CAP} messages')
