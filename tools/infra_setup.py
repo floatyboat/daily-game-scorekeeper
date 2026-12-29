@@ -157,7 +157,10 @@ FUNCTIONS = [
         memory=128,
         env=('TABLE_NAME', 'DISCORD_BOT_TOKEN'),
         rule='daily-game-listener',
-        schedule='cron(0/10 * * * ? *)',
+        # Five past the hour and every ten minutes after, so that one doesn't
+        # hand over to the next on the hour, when the daily lambda runs and
+        # every server gets a pass.
+        schedule='cron(5/10 * * * ? *)',
         invokes='daily-game-sticky',
     ),
     Function(
