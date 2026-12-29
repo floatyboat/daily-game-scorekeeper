@@ -92,7 +92,7 @@ permissions and nothing else:
 | Permission | What it's for |
 |---|---|
 | View Channel | Seeing the channels it's set up in |
-| Read Message History | Parsing results posted while it wasn't looking, and seeing whether its pictures are still at the bottom |
+| Read Message History | Parsing results posted while it wasn't looking, and fetching its own pictures to put them back at the bottom |
 | Send Messages | Posting the scoreboard and the sticky |
 | Attach Files | The scoreboard and every other picture |
 | Manage Messages | Stripping link previews off the sticky, collapsing duplicate stickies, deleting the Wordle app's daily recap (opt-in) |

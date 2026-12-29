@@ -240,8 +240,8 @@ reaches it loses its oldest messages, never its newest. The reads are merged new
 by snowflake id and parsed as one (`merged`), so a player's earliest result in a game
 counts wherever it was posted. A channel Discord refuses or no longer has (403, 404)
 is left out of the read rather than failing it: a scores channel an admin has since
-locked or deleted costs only its own results. No results are read from the live scores and
-leaderboard channels: one posted there counts only if it is a scores channel too.
+locked or deleted costs only its own results. The live scores and leaderboard channels
+are never read: a result posted in one counts only if it is a scores channel too.
 
 A channel is checked before it is saved (`resolve_channel`), a first `/setup`'s included,
 against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages
@@ -1109,17 +1109,18 @@ into a PNG by resvg, one small wheel and no browser.
   conditional write, so of two runs that both post, the later one takes its own back down.
   Until a day's first result the live scores show the last board posted, copied out of its
   message.
-- **Back to the bottom** (`pictures.settle`). A message can't move, so when somebody has
+- **Back to the bottom** (`pictures.settle`). A message can't move, so once somebody has
   posted below a picture it is posted again, silently, and the old message is deleted, as
-  the sticky is in its channel. That waits until nobody has posted there for fifteen seconds
-  (see Listening), so a conversation is followed by one move and not broken up by several.
-  The picture is copied out of its own message, which takes no reading of results and no
-  drawing. A move and an update are separate steps: a result that lands while people talk is
-  in the picture within seconds, wherever it is by then. Whatever people have added to the
-  old message, such as a reaction or a pin, goes with it. A picture in the sticky's channel
-  stays where it was posted, since the bottom of a channel holds one message and that is the
-  sticky, which `/setup` says when it is picked. Two pictures in one channel each count the
-  other as part of the bottom, or they would take turns for ever.
+  the sticky is in its channel. That waits until nobody has posted there for fifteen
+  seconds (see Listening), so a conversation is followed by one move and not broken up by
+  several. The channel's `last_message_id` says whether there is anything to move, so what
+  people post there is never read, and the picture is copied out of its own message, so
+  nothing is drawn again. A result that lands while people talk is in the picture within
+  seconds, wherever it is by then. Whatever people have added to the old message, such as a
+  reaction or a pin, goes with it. Two pictures in one channel each count the other as part
+  of the bottom, or they would take turns for ever. A picture in the sticky's channel stays
+  where it was posted: only one message can be at the bottom, and there it is the sticky,
+  which `/setup` says when such a channel is picked.
 
 ## Commands
 

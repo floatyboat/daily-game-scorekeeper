@@ -16,7 +16,7 @@ from history import SPECS, printed, short_date
 from leaderboard import leaderboard
 from scoreboard import (
     DISCORD_API_BASE, FLAG_IS_COMPONENTS_V2, FLAG_SUPPRESS_NOTIFICATIONS, SCOREBOARD_FILE, Picture,
-    fetch_messages, posted_picture, send,
+    posted_picture, send,
 )
 from stats import Window, place
 from stats_card import stats_card
@@ -160,26 +160,23 @@ def settle(session, cfg):
     """Keep the pictures at the bottom of their channels (store.picture_channels),
     as the sticky is in its own: each one that something has been posted below goes
     up again under it, silently, and the old message comes down. Returns what was
-    done, for the log."""
-    channels = store.picture_channels(cfg)
-    moved = [_move_down(session, cfg, slot) for slot in store.KEPT_MESSAGES.values()
-             if cfg[slot] and cfg[slot]['channel'] in channels
-             and _buried(session, cfg, cfg[slot])]
+    done, for the log.
+
+    A channel says itself which message is its last, so nobody's are read to find
+    out. Either picture will do for that one, or two that share a channel would
+    take turns for ever."""
+    kept = {slot: cfg[slot] for slot in store.KEPT_MESSAGES.values()
+            if cfg[slot] and cfg[slot]['channel'] in store.picture_channels(cfg)}
+    last_ones = {was['message'] for was in kept.values()}
+    buried = [slot for slot, was in kept.items()
+              if _last_message(session, was['channel']) not in last_ones]
+    moved = [_move_down(session, cfg, slot) for slot in buried]
     return f'{sum(moved)} moved down' if moved else 'at the bottom'
 
 
-def _buried(session, cfg, was):
-    """Whether anything has been posted below a kept message. The server's other
-    picture doesn't count, or two that share a channel would take turns for ever.
-    A channel whose messages the bot may not read comes back empty, and its picture
-    stays where it is."""
-    kept = {cfg[slot]['message'] for slot in store.KEPT_MESSAGES.values() if cfg[slot]}
-    for message in fetch_messages(session, was['channel'], limit=len(kept)):
-        if message['id'] == was['message']:
-            return False
-        if message['id'] not in kept:
-            return True
-    return False
+def _last_message(session, channel_id):
+    channel = _seen(session, f'{DISCORD_API_BASE}/channels/{channel_id}')
+    return channel and channel['last_message_id']
 
 
 def _move_down(session, cfg, slot):
@@ -188,11 +185,10 @@ def _move_down(session, cfg, slot):
     one when another run has got there first. The picture is the message's own, which
     spares drawing it again. Returns whether it moved."""
     was = cfg[slot]
-    message = session.get(_message_url(was['channel'], was['message']))
-    if message.status_code == 404:      # deleted by somebody: the next update posts another
+    message = _seen(session, _message_url(was['channel'], was['message']))
+    if message is None:     # somebody deleted it, and the next update posts another
         return False
-    message.raise_for_status()
-    picture = posted_picture(message.json())
+    picture = posted_picture(message)
     sent = post_silently(session, was['channel'], _copied(session, picture, picture.file))
     now = {**was, 'message': sent['id']}
     moved = store.swap_kept_message(cfg['guild_id'], slot, was, now)
@@ -209,6 +205,16 @@ def post_silently(session, channel_id, picture):
 
 def _message_url(channel_id, message_id):
     return f'{DISCORD_API_BASE}/channels/{channel_id}/messages/{message_id}'
+
+
+def _seen(session, url):
+    """What Discord has at an address, or None when it is gone or the bot isn't let
+    in to see it."""
+    response = session.get(url)
+    if response.status_code in (403, 404):
+        return None
+    response.raise_for_status()
+    return response.json()
 
 
 def _edit(session, was, picture):

@@ -85,8 +85,8 @@ MAX_BUTTONS_PER_ROW = 5
 # under: where the daily board posts, where the sticky lives when that is not
 # the board channel, and the extra channels results are read from. Results
 # count in every one of those (input_channels). The last two hold one picture
-# each, kept up to date and at the bottom (picture_channels), and no results are
-# read from them.
+# each, kept up to date and at the bottom (picture_channels), and nobody's
+# messages are read from them.
 BOARD_CHANNEL, STICKY_CHANNEL, EXTRA_INPUTS, LIVE_CHANNEL, LEADERBOARD_CHANNEL = (
     'board_channel_id', 'sticky_channel_id', 'extra_input_channel_ids',
     'live_channel_id', 'leaderboard_channel_id')

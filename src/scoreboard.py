@@ -66,10 +66,10 @@ PERM_MANAGE_GUILD = 0x20
 
 # What the bot has to hold in each channel it is pointed at, by the setting that
 # points it there (store.CHANNEL_FIELDS). Results are read from the first three,
-# and the last two for whether anything is below their picture. The replies to
-# results are the only thing posted in an extra scores channel, and every other
-# one is posted a picture. /setup refuses a channel short of these, and the daily
-# lambda names what the board channel lacks when it refuses a post.
+# and from the last two only the bot's own picture, to post it again further down.
+# The replies to results are the only thing posted in an extra scores channel, and
+# every other one is posted a picture. /setup refuses a channel short of these,
+# and the daily lambda names what the board channel lacks when it refuses a post.
 PERM_VIEW_CHANNEL = 0x400
 PERM_SEND_MESSAGES = 0x800
 PERM_ATTACH_FILES = 0x8000
