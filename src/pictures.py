@@ -128,13 +128,18 @@ def _copied(session, picture):
 def keep_posted(session, cfg, field, showing):
     """Keep the one message of a picture channel up to date. It is edited in
     place, so it notifies nobody, follows its channel setting (field, a key of
-    store.KEPT_MESSAGES), and is taken down when that is cleared. Returns what
-    was done, for the log."""
+    store.KEPT_MESSAGES), and is taken down when that is cleared, or when there
+    is nothing left to show: the only players on it may have had their data
+    deleted. Returns what was done, for the log."""
     gid, slot, channel = cfg['guild_id'], store.KEPT_MESSAGES[field], cfg[field]
     was = cfg[slot]
-    if was and was['channel'] != channel:
+
+    def take_down():
         session.delete(_message_url(was['channel'], was['message']))
         store.swap_kept_message(gid, slot, was, None)
+
+    if was and was['channel'] != channel:
+        take_down()
         was = None
     if not channel:
         return 'taken down'
@@ -142,7 +147,9 @@ def keep_posted(session, cfg, field, showing):
         return 'unchanged'
     picture = showing.draw()
     if picture is None:
-        return 'nothing to show yet'
+        if was:
+            take_down()
+        return 'nothing to show'
     sent = _edit(session, was, picture) if was else None
     did = 'updated' if sent else 'posted'
     if not sent:

@@ -11,9 +11,9 @@ deployment serves any number of servers; all per-server configuration lives in t
 
 | Lambda | Module | Trigger | Role |
 |---|---|---|---|
-| `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); then the leaderboard channel's picture, once there is a new day for it (see The picture channels); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
+| `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); then the leaderboard channel's picture, once there is a new day for it (see The picture channels); and once every guild is done, whatever is due to be erased (see Erasing); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
 | `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), and keeps the live scores channel's picture on today so far, sticky or no sticky (see The picture channels) |
-| `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/leaderboard`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
+| `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/leaderboard`, `/settings`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
 Shared modules: `game_parser.py` (game specs, parsing, scoring, the board in words),
 `scoreboard.py` (Discord fetch/format helpers), `store.py` (all DynamoDB I/O and the
@@ -21,14 +21,15 @@ config schema), `server_day.py` (one server's day, read once per pass for everyt
 pass makes of it), and `commentary.py` (the registry of message kinds the commentary can
 post: it decides and words them, the daily and sticky lambdas send them, one cadence each,
 and the interaction lambda reads it for the Commentary form in `/setup`). `setup_panel.py`,
-the `/setup` panel and its forms, is the interaction lambda's alone. The pictures have
-modules of their own (see Pictures).
+the `/setup` panel and its forms, and `settings_page.py`, a player's `/settings`, are the
+interaction lambda's alone. The pictures have modules of their own (see Pictures).
 
 Deployment is zip upload from three GitHub Actions workflows into `us-east-1`; there is
 no IaC. Each workflow zips the contents of `src/`, `fonts/` included, so the modules land
 at the archive root, which is what `<module>.lambda_handler` requires. Every function
 ships all of `src/`, and a push deploys the ones it can change: a module only one function
-runs (its handler, `setup_panel.py`) redeploys that one, and any other redeploys all three.
+runs (its handler, `setup_panel.py`, `settings_page.py`) redeploys that one, and any other
+redeploys all three.
 
 Dependencies are bundled, never inherited. Every workflow installs `requests`, `Pillow`,
 `python-dateutil`, `resvg-py` and `fonttools` into the zip (plus `PyNaCl` for the
@@ -78,6 +79,9 @@ GUILDS                      GUILD#<guild_id>   per-server config: board_channel_
                                                message each picture channel keeps),
                                                missing_since (set while the bot is
                                                not in the guild),
+                                               opted_out, to_erase, last_call_muted
+                                               (string sets of user ids: what players
+                                               chose on /settings),
                                                rotation_day + rotation_games (the
                                                drawn rotation and the day it governs)
                                                and rotation_prev_day +
@@ -127,7 +131,8 @@ Access patterns → reads:
 - **Leaderboard and `/stats`**: one range Query over every `DAY#` item up to
   `last_finalized_day` (`server_day.archived_days`), kept for the life of the process,
   since a closed day no longer changes. A game the server has stopped counting is left
-  out, as if nobody had played it.
+  out, as if nobody had played it, and so is a player who has opted out, before and after
+  their results are erased.
 - **Rollups / rebuild**: a month is ≤31 `DAY#` items, one range Query; pivoted in memory
   for every player at once.
 - **Multi-guild fan-out**: all configs share the `GUILDS` partition, so the scheduled
@@ -199,7 +204,10 @@ few enough values is a menu, anything else a text box.
 | `commentary_nudge_after_hours` | Commentary | `2` | Hours since a player's last result before the nudge names them |
 | `last_finalized_day` | — | — | Written at finalize; how far the archive and the aggregates over it run, board posted or not: what the leaderboard, `/stats` and the streak milestones go by |
 | `last_posted_day` | — | — | Written after a real post; the post gate |
-| `missing_since` | — | — | Set by the hourly membership reconcile while the bot is not in the guild; both scheduled lambdas skip a marked guild — see Membership |
+| `missing_since` | — | — | Set by the hourly membership reconcile while the bot is not in the guild; both scheduled lambdas skip a marked guild, and 30 days on it is erased — see Membership |
+| `opted_out` | — | — | Players who aren't counted here, because they have had their data deleted on `/settings` — see Erasing |
+| `to_erase` | — | — | Those of them the hourly run has yet to erase |
+| `last_call_muted` | — | — | Players the last call names without pinging, by their own choice on `/settings` |
 | `board_refused_since` | — | — | Set when the sticky's channel is told the board channel refuses the bot, cleared once a post goes through there again: one note per refusal — see Scheduling |
 | `live_message`, `leaderboard_message` | — | — | The message each picture channel keeps its picture in: its channel, its id and a key for what it shows — see The picture channels |
 | `rotation_day` | — | — | The day the stored rotation governs (set_rotation, real runs only) |
@@ -742,10 +750,11 @@ scores channels hear only replies.
   nobody, so it reaches whoever has the channel on All Messages and no one else: the
   top scores and the tie line, both once-a-day-ish and worth noticing. `PING` also puts
   the users the render lists as mentions into `allowed_mentions`: the nudge, the last call
-  and the first-result welcome, the one flavor line that pings, since it is written to one
-  person who has no reason yet to be watching the channel. Discord
-  marks the channel unread either way, so `NOTIFY` differs from `SILENT` only for members
-  who opted into All Messages. Every other mention renders as text without notifying.
+  (all it names but those in `last_call_muted`) and the first-result welcome, the one flavor
+  line that pings, since it is written to one person who has no reason yet to be watching the
+  channel. Discord marks the channel unread either way, so `NOTIFY` differs from `SILENT`
+  only for members who opted into All Messages. Every other mention renders as text without
+  notifying.
   A composed post takes the loudest level of the parts that are actually IN it
   (`commentary.loudest`) — a losing body waits for a later pass and must not raise the
   level of a message it contributed nothing to. A post that replies to a result is never
@@ -1093,10 +1102,12 @@ into a PNG by resvg, one small wheel and no browser.
   channel of their own (`pictures.keep_posted`), off until one is picked in `/setup`.
   Editing it notifies nobody. The table remembers the message with a key for what it shows,
   so a pass with nothing new sends nothing: for the live scores the key is the drawing
-  itself, faces included, and for the leaderboard the day it runs through. The message
-  follows its setting: a new channel moves it, clearing the channel deletes it, and one
-  somebody has deleted comes back with the next update. The record is swapped with a
-  conditional write, so of two runs that both post, the later one takes its own back down.
+  itself, faces included, and for the leaderboard the day it runs through and the players
+  who have opted out of it. The message follows its setting: a new channel moves it, clearing
+  the channel deletes it, and one somebody has deleted comes back with the next update. It
+  is deleted too when nothing is left to show, as when the only players on it have opted out.
+  The record is swapped with a conditional write, so of two runs that both post, the later
+  one takes its own back down.
   Until a day's first result the live scores show the last board posted, copied out of its
   message.
 
@@ -1151,7 +1162,8 @@ into a PNG by resvg, one small wheel and no browser.
   games sorted above off-rotation ones (see Daily rotation).
 - **`/stats`** — open to everyone, no permission gate: the invoker's own card, as an
   ephemeral reply. Deferred like the other live views, since it reads the scores channels
-  for today's results. See Pictures.
+  for today's results. Somebody who has opted out gets a line saying so instead. See
+  Pictures.
 - **`/leaderboard`** — open to everyone, no permission gate: the picture the leaderboard
   channel keeps, as an ephemeral reply, whether or not the server has picked a channel. One
   function draws both (`server_day.server_leaderboard`), so both run through the last day on
@@ -1159,6 +1171,17 @@ into a PNG by resvg, one small wheel and no browser.
   told in words, so the reply is a line of text where there is no point to show from the
   last 30 days, or no way to send the picture. The server's streak in it is read past the
   five-minute cache of aggregates, which can still hold the one from before the last board.
+- **`/settings`** — open to everyone, in a server: a player's own choices there, on an
+  ephemeral page (`settings_page`) that each button redraws in place. One is whether the
+  last call pings them. The other is **Delete my data**, which asks first, and then opts
+  them out in that server or in every one (see Erasing). Links to `PRIVACY.md` and
+  `TERMS.md` are under them. The page is always that of whoever pressed: their id is the one
+  Discord signed, and no custom_id carries another. The choices are sets of user ids on the
+  server's config item rather than items of each player's own, since every pass goes by them
+  and has that one in hand already. A choice is an atomic `ADD` to a set or `DELETE` from it
+  (`store._change_players`), so two players choosing at once both get their way, and the page
+  is redrawn off what the write returns. As with `/setup`, the custom_ids share a prefix
+  (`settings_`), so a button an earlier deploy drew still opens the page as it is now.
 - **`/suggest`** — open to everyone, no permission gate: a modal (Discord's only multi-line
   input) taking a game name, an optional link, and a pasted result, posted to the
   `DEV_CHANNEL_ID` channel as a candidate `GAME_SPECS` entry. The paste goes in a code
@@ -1171,7 +1194,8 @@ into a PNG by resvg, one small wheel and no browser.
   kept (`store.record_suggestion`, keyed by server, user and name, so asking twice updates
   one item) before the post goes out — it outlives a failed post and the 30-day log, and
   `tools/broadcast.py --game` reads it back to thank the sender in that server once the
-  game ships. Keeping it never fails the reply.
+  game ships. Keeping it never fails the reply. Nothing is kept from a server that was never
+  set up, or from somebody who has opted out there (see Erasing).
 - **`/help`** — open to everyone: the explainer (`interaction_lambda.build_help_text`),
   an ephemeral reply built off the live config every time — how to play, what a result is
   worth under the server's `scoring`, the rotation, the day's clock, streaks, reactions
@@ -1186,7 +1210,8 @@ into a PNG by resvg, one small wheel and no browser.
   stamps `PROFILE.welcomed_at` (`store.mark_welcomed`). `/help` stamps it too, so nobody
   is welcomed twice. The check is one GetItem per deferred click. The inline fallback path
   (no self-invoke) skips it, and any store or Discord failure costs a repeat welcome
-  later, never the reply.
+  later, never the reply. Where the stamp can't be kept, in a server that was never set up
+  or for somebody who has opted out (see Erasing), there is no welcome either.
 - **Usage log.** Every verified interaction except Discord's endpoint PING prints one
   JSON line before it is routed (`interaction_lambda.log_interaction`):
   `{"event": "interaction", "kind": "command" | "component" | "modal", "name": "play" |
@@ -1274,6 +1299,8 @@ into a PNG by resvg, one small wheel and no browser.
   are at most a minute behind a result. The leaderboard comes last on the hourly tick and
   reads its guild's config again first, because the board's stage may only just have moved
   `last_finalized_day` on: the new day is on it the hour the board goes out.
+- Erasing is the hourly tick's last stage, after every guild's others, and guarded like them
+  (see Erasing).
 - Onboarding is automatic: `/setup` writes the config item and the next tick picks the guild
   up, with no deploy or schedule change. Every tick reads the configs afresh
   (`store.all_configs`), so a save also reaches the sticky on its next pass, before a pass on
@@ -1311,15 +1338,57 @@ once a minute for a sticky — each one landing in the logs as a `FAILED HTTPErr
 - **Absent guilds are marked**, not deleted: `missing_since` is stamped on the config
   (first sighting only, so it stays a stable "gone since when?"), and both scheduled
   lambdas skip a marked guild from then on. The guild's days, streaks and settings are
-  left untouched, so re-adding the bot resumes where it left off instead of starting over.
+  left untouched for 30 days, so re-adding the bot by then resumes where it left off instead
+  of starting over.
 - **Returning guilds are unmarked** on the next hour, and the run they are found in picks
   them straight back up — the reconcile reports absent guilds to the caller, so a cleared
   mark does not cost a guild one more hour of being skipped.
 - **Never acts on silence**: an empty guild list is a bad token or a bad response, not
   every server leaving at once, and marking on it would disarm the bot everywhere at the
   first Discord wobble. A raise is caught per-stage and leaves the stored marks standing.
-- **Nothing purges itself.** Deleting a departed guild's data is a deliberate, manual act:
-  its members' streaks are the kind of thing that should outlive an accidental kick.
+- **Erased after 30 days** (`lambda_function.KEPT_ONCE_GONE`; see Erasing). Its members'
+  streaks are the kind of thing that should outlive an accidental kick, but not for good:
+  `/settings` leaves with the bot, so nobody there could delete theirs.
+
+## Erasing
+
+Two things leave the table for good, as `PRIVACY.md` promises: a player who asks, and a
+server that has gone 30 days without the bot. The hourly tick erases both
+(`lambda_function.erase_due`), since it is the only writer of days and aggregates, and so no
+fold can put back what has just been taken out. It does it last, because the table can only
+write so much an hour and the boards come first, and never on a test run.
+
+- **A player** presses Delete here or Delete everywhere on `/settings`, which adds them to
+  `opted_out` and `to_erase` in that server's config, or in every server's (`store.opt_out`).
+  From then on every view leaves them out: the parse skips their results, and so does what
+  the archive, the aggregates and the crown are read for. The next tick erases what is stored
+  (`store.erase_player`): their own partition, their suggestions, their id in the `players`
+  sets, the crown's holders and the commentary's event ids, and their results in every
+  `DAY#` item. A day nobody else played goes altogether.
+- **They stop being counted** because the results they have posted are still in the channel,
+  and the next parse would read them straight back in. Their id in `opted_out` is what
+  prevents it, and is all that is left of them. Count me again (`store.opt_in`) takes it off,
+  and is refused while they are in `to_erase`, or the erasing would take their new results
+  too. They start over with the day still open.
+- **Everyone else's record stands.** Their points are frozen in each day, and the server's
+  streaks are left as they were. Places and crowns are worked out from who is on a day
+  (`history.build_day`), so they come out as if the player had never been there. Only
+  `tools/backfill.py --rebuild-only` goes further: it works the server's streaks out again
+  from the days as they now are, and one that this player alone kept going is cut short.
+- **A server** goes whole (`store.erase_guild`), one an hour, the longest gone first. It has
+  to be missing from the guild list this very tick was given, not just marked by an earlier
+  one, so a server that has just added the bot back can't lose everything. The keys come from
+  a scan of the table, since nothing else lists the players with a profile and no result yet.
+- **Starting over is safe.** Being in `to_erase`, or the config item itself, is the last thing
+  to go, so a run cut short is taken up again an hour later.
+- **Nothing is kept that this wouldn't reach.** A server that was never set up has no config
+  item to say when the bot left it, so no profile or suggestion is kept from one
+  (`interaction_lambda.may_keep`).
+- **Deletes are batched** (`store._erase`): the lambdas' roles allow `BatchWriteItem`, not
+  `DeleteItem`.
+- **Backups** reach back 35 days (point-in-time recovery), which is how long something erased
+  could still be brought back. Restoring one brings back everybody erased since, so put
+  whoever is in `opted_out` by then in the restored table's `opted_out` and `to_erase`.
 
 ## Capacity and cost
 
@@ -1331,6 +1400,10 @@ once a minute for a sticky — each one landing in the logs as a `FAILED HTTPErr
   days, once per warm process for each new day. A live scores channel adds a small Query
   for each player on the board to every pass that finds something new. Total provisioned
   capacity across all tables must stay ≤ 25/25 to remain in the free tier.
+- Erasing a player reads their server's archive once and writes back every day they played,
+  at one to three units a day: a few hundred for a year, inside the burst (five minutes of
+  unused capacity, 1,500 units), and what doesn't fit is left to the next hour. Erasing a
+  server scans the whole table, about 130 units a megabyte.
 
 ## Rollups (planned)
 
