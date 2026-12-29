@@ -35,7 +35,7 @@ def leaderboard(days, end, name, streak=0):
         older = [[day_streaks(ever, always, 320), results(ever, game, always, 440)]]
     else:
         recent = [[champs(w, 410), rivals(w, lately, DEEP, 350)],
-                  [closest_finishes(w, 410), streaks(w, 1, 350)]]
+                  [closest_finishes(w, 410), streaks(w, 1, 350, active_first=True)]]
         older = [[records(ever)], [streaks(ever, 2)]]
     return facing(
         (f'{SPECS[game].emoji} Leaderboard' if game else 'Leaderboard', '30 days',
@@ -59,6 +59,15 @@ def percent(share):
 
 def _percents(rates):
     return {r.uid: percent(r.share) for r in rates}
+
+
+def games_won(w, least):
+    """{uid: how many games they have won}. Where the server has only ever played
+    one game those are the days they won, which are always beside it, so there it
+    is how much of the time, for whoever has played `least` times."""
+    if len(w.games) == 1:
+        return _percents(w.game_rates(least))
+    return {uid: f'{n:,}' for uid, n in w.games_won().items()}
 
 
 def _count(x, y, n, size, weight, anchor):
@@ -94,18 +103,29 @@ def streak_name(game):
     return (SPECS[game].emoji, SPECS[game].title) if game else ('📅', 'Day streak')
 
 
+def _held(game, uids, left, right, cy):
+    """The start of a row in a small tray, from `left` to `right`: a game, and
+    the faces of whoever has the number that comes after."""
+    mark, title = streak_name(game)
+    taken = 30 + 14 * (min(len(uids), 3) - 1)
+    return (emoji(left + 9, cy, mark, 17) + faces(uids, right, cy, 11)
+            + shrunk(left + 23, cy, title, 14.5, right - taken - left - 23))
+
+
 # --- The last 30 days ---------------------------------------------------------------
 
 def standings(w, rows, name, game=None, beside=0):
-    """The table on top: medals, a bead for each day played, win rates and
-    points. game: a one-game server's, whose average takes the place of games
-    won. beside: the rows of the table next to it, whose height it fills."""
+    """The table on top: medals, a bead for each day played, how often and how
+    much they win, and points. game: a one-game server's, whose average takes
+    the place of games won. beside: the rows of the table next to it, whose
+    height it fills."""
     pitch = LINE * min(max(beside / len(rows), 1), 1.25)
+    won = w.games_won()
     # Each by how far it stands from the right, and left out while it has nothing in it.
-    rates = [column for column in (
+    columns = [column for column in (
         (114, 'Days won', _percents(w.day_rates(5))),
         (58, 'Average', {s.uid: w.average(s.uid, game) for s in rows}) if game else
-        (58, 'Games won', _percents(w.game_rates(10)))) if column[2]]
+        (58, 'Games won', {s.uid: won[s.uid] for s in rows})) if any(column[2].values())]
     reigning = {r.uid: r.length for r in w.reigns[1]}
     alive = {r.uid: shown_streak(r.length) for r in w.current(w.runs())}
     points = [s.points for s in w.standings]
@@ -117,7 +137,7 @@ def standings(w, rows, name, game=None, beside=0):
         out = ''.join(emoji(cx, y + 7, m, 19) for cx, m in zip(medals, '🥇🥈🥉'))
         out += (text(x0, y + 14, short_date(w.calendar[0]), 12.5, 600, MUTED)
                 + _over(x1, y, short_date(w.calendar[-1]).replace(' ', '\u00a0')))
-        out += ''.join(_over(right - back, y, label) for back, label, _ in rates)
+        out += ''.join(_over(right - back, y, label) for back, label, _ in columns)
         out += _over(right, y, 'Points')
         for i, s in enumerate(rows):
             cy = y + HEAD + 14 + (pitch - LINE) / 2 + i * pitch
@@ -130,8 +150,8 @@ def standings(w, rows, name, game=None, beside=0):
                 if day in s.finishes:
                     color = MEDAL.get(s.finishes[day], STEEL)
                     out += bead(x0 + (d + 0.5) * step, cy, step - 1.2, 22, color)
-            out += ''.join(text(right - back, cy, rate[s.uid], 16.5, 600, anchor='end')
-                           for back, _, rate in rates if s.uid in rate)
+            out += ''.join(_count(right - back, cy, shown[s.uid], 16.5, 600, 'end')
+                           for back, _, shown in columns if s.uid in shown)
             out += text(right, cy, s.points, 20, 700, anchor='end')
         return out
     return Tray(draw, HEAD + len(rows) * LINE - 5)
@@ -153,21 +173,21 @@ def rivals(w, players, deep, part):
 
 
 def champs(w, part):
-    """Who has won each game most, and how much of the time, in two columns."""
+    """Who has won each game most, and how many times, in two columns."""
     games = w.in_order(w.champions)[:2 * DEEP]
     deep = -(-len(games) // 2)
 
     def draw(x, y, width):
         out, wide = tray_name('Champs', x, y), (width - 18) / 2
+        # The faces line up, clear of the longest number.
+        long = max(measure(w.champions[game][0], 15, 700) for game in games) + 6
         for i, game in enumerate(games):
             left, cy = x + i // deep * (wide + 18), y + HEAD + 13 + i % deep * STEP
-            share, uids = percent(w.champions[game][0]), w.champions[game][1]
-            taken = 23 + 13 * (min(len(uids), 3) - 1)
-            room = wide - 27 - taken - measure(share, 15, 700) - 6
-            out += emoji(left + 9, cy, SPECS[game].emoji, 17)
-            out += shrunk(left + 23, cy, SPECS[game].title, 14.5, room)
-            out += faces(uids, left + wide, cy, 11)
-            out += text(left + wide - taken - 5, cy, share, 15, 700, anchor='end')
+            (most, uids), right = w.champions[game], left + wide
+            if i % deep == 0:
+                out += column_name(right, y, 'Wins')
+            out += _held(game, uids, left, right - long, cy)
+            out += text(right, cy, most, 15, 700, anchor='end')
         return out
     return Tray(draw, HEAD + deep * STEP - 3, part) if games else None
 
@@ -194,43 +214,47 @@ def closest_finishes(w, part):
     return Tray(draw, HEAD + len(games) * STEP - 3, part) if games else None
 
 
-def _streak_lines(w):
-    """[(active, best, game)], days with anything played first: the longest
-    streak in each game now and in the window, both as (length, whose)."""
-    def longest_of(runs):
-        most = max((r.length for r in runs), default=0)
-        return most, sorted({r.uid for r in runs if r.length == most})
-    lines = []
-    for game in (None, *w.in_order(w.games)):
-        runs = [r for r in w.runs(game) if r.last >= w.calendar[0] and r.length >= 2]
-        if runs:
-            lines.append((longest_of([r for r in runs if r.last == w.end]), longest_of(runs), game))
-    return lines
+def _streaks_in(w, game=None):
+    """{player: (active, best)}: their streak in a game, or of days with anything
+    played, as it stands and at its longest in the window."""
+    runs = [r for r in w.runs(game) if r.last >= w.calendar[0] and r.length >= 2]
+    active = longest(r for r in runs if r.last == w.end)
+    return {uid: (active.get(uid, 0), best) for uid, best in sorted(longest(runs).items())}
 
 
-def streaks(w, columns, part=1):
-    """Who has the longest streak in each game, now and at its best."""
-    lines = _streak_lines(w)[:DEEP * columns]
-    columns = -(-len(lines) // DEEP)          # as many as there are games for
+def streaks(w, columns, part=1, active_first=False):
+    """The longest streaks there are, whoever's and in whatever game: by their
+    best or, with active_first, by how long they are still going, and the other
+    settles a tie. Above them all is the longest of days with anything played."""
+    def order(lengths):
+        return lengths if active_first else lengths[::-1]
+
+    days = _streaks_in(w)
+    if not days:
+        return None
+    top = max(days.values(), key=order)
+    games = [(lengths, [uid], game) for game in w.in_order(w.games)
+             for uid, lengths in _streaks_in(w, game).items()]
+    lines = [(top, [uid for uid in days if days[uid] == top], None),
+             *sorted(games, key=lambda line: order(line[0]), reverse=True)][:DEEP * columns]
+    deep = -(-len(lines) // columns)
 
     def draw(x, y, width):
         out, wide = tray_name('Streaks', x, y), (width - 24 * (columns - 1)) / columns
-        for i in range(columns):
-            left, shown = x + i * (wide + 24), lines[i * DEEP:(i + 1) * DEEP]
-            active, right = left + wide - 66, left + wide
+        for i in range(-(-len(lines) // deep)):
+            left, shown = x + i * (wide + 24), lines[i * deep:(i + 1) * deep]
+            active, right = left + wide - 48, left + wide
             out += column_name(active, y, 'Active') + column_name(right, y, 'Best')
             # The faces of a column line up, clear of its longest number.
-            lit, long = (max(measure(s[k][0], 15.5, 700) for s in shown) + 6 for k in (0, 1))
-            for j, ((now, on), (best, held), game) in enumerate(shown):
-                cy, (mark, title) = y + HEAD + 13 + j * STEP, streak_name(game)
-                room = active - left - 23 - (lit + 18 + 28 if now else 14)
-                out += emoji(left + 9, cy, mark, 17) + shrunk(left + 23, cy, title, 14.5, room)
-                out += text(right, cy, best, 15.5, 700, anchor='end')
-                out += faces(held, right - long, cy, 11)
-                out += (flame(active, cy, now, 15.5) + faces(on, active - lit - 18, cy, 11) if now
+            lit = max(measure(now, 15.5, 700) for (now, _), *_ in shown) + 24
+            for j, ((now, best), uids, game) in enumerate(shown):
+                cy = y + HEAD + 13 + j * STEP
+                out += _held(game, uids, left, active - lit, cy)
+                out += (flame(active, cy, now, 15.5) if now
                         else text(active, cy, '–', 15.5, 400, STEEL, 'end'))
+                out += text(right, cy, best, 15.5, 700, anchor='end')
         return out
-    return Tray(draw, HEAD + min(len(lines), DEEP) * STEP - 3, part) if lines else None
+    return Tray(draw, HEAD + deep * STEP - 3, part)
 
 
 # --- One game's trays -----------------------------------------------------------------
@@ -333,10 +357,9 @@ def careers(w, rows, name, game=None):
     takes the place of records."""
     held = Counter(uid for _, holders in w.records.values() for uid in holders)
     crowns = [s.medals[1] for s in w.standings]
-    # Each by how far it stands from the right. Nobody has a rate until 20 games
-    # that somebody else played too, and that column waits for the first who does.
+    # Each by how far it stands from the right, and left out while it has nothing in it.
     columns = [column for column in (
-        (236, 'Games won', _percents(w.game_rates(20))),
+        (236, 'Games won', games_won(w, 20)),
         (172, 'Results', Counter(r.uid for r in w.results)),
         (114, '🔥 Longest', longest(w.runs())), (57, '🏆 Longest', longest(w.reigns[0])),
         (0, 'Average', {s.uid: w.average(s.uid, game) for s in rows}) if game else
@@ -344,17 +367,17 @@ def careers(w, rows, name, game=None):
 
     def draw(x, y, width):
         x0, right = x + 206, x + width
-        x1 = right - 386
+        x1 = right - 394
         out = text(x0, y + 14, 'Days won', 12.5, 600, MUTED)
         out += ''.join(_over(right - back, y, label) for back, label, _ in columns)
-        out += ''.join(emoji(right - back, y + 7, m, 19) for m, back in (('🥈', 341), ('🥉', 301)))
+        out += ''.join(emoji(right - back, y + 7, m, 19) for m, back in (('🥈', 349), ('🥉', 309)))
         for i, s in enumerate(rows):
             cy, won = y + HEAD + 14 + i * LINE, s.medals[1]
             end = won / max(crowns) * (x1 - x0 - 26)
             out += _player(s.uid, name(s.uid), place(won, crowns), x, cy)
             out += bar(x0, cy, end, GOLD, 15) + text(x0 + max(end, 4) + 8, cy, won, 17, 700)
             out += ''.join(_count(right - back, cy, s.medals[p], 16.5, 600, 'middle')
-                           for p, back in ((2, 341), (3, 301)))
+                           for p, back in ((2, 349), (3, 309)))
             out += ''.join(_count(right - back, cy, shown.get(s.uid), 16.5, 600, 'end')
                            for back, _, shown in columns)
         return out
