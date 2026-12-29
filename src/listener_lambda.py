@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 import store
 from game_parser import WORDLE_BOT_ID
@@ -48,8 +49,8 @@ QUICK, SLOW, APART = 2, 60, 10
 LULL = 15
 
 # How long after a pass that failed the server gets another, doubling each time
-# it fails again. The new hour starts one whatever this comes to.
-RETRY = 60
+# it fails again, up to an hour: the new hour starts one anyway.
+RETRY, LONGEST_RETRY = 60, 3600
 
 PASSES = 3              # at once; the account runs ten lambdas at most, clicks included
 LOOK_EVERY = 30         # seconds between looks at the servers' settings
@@ -172,12 +173,17 @@ class Watch:
             self.failed.pop(guild_id, None)
             return
         print(f'guild {guild_id}: pass failed -- {type(error).__name__}: {error}')
-        self.want(guild_id, RETRY * 2 ** self.failed.get(guild_id, 0))
-        self.failed[guild_id] = self.failed.get(guild_id, 0) + 1
+        times = self.failed.get(guild_id, 0)
+        self.want(guild_id, min(RETRY * 2 ** times, LONGEST_RETRY))
+        self.failed[guild_id] = times + 1
 
-    def notes(self):
-        """What the next listener has to know to carry on from here."""
-        return {'at': int(time.time()), 'seen': self.seen, 'failed': self.failed,
+    def notes(self, heard_until):
+        """What the next listener has to know to carry on from here. heard_until is
+        when this one stopped listening, kept to the millisecond (the table takes no
+        fractions): by whole seconds, one that got on the line just before that would
+        seem to have come after."""
+        return {'heard_until_ms': int(heard_until * 1000),
+                'seen': self.seen, 'failed': self.failed,
                 'due': {guild_id: int(at) for guild_id, at in {**self.quiet, **self.due}.items()}}
 
     def carry_on(self, notes):
@@ -225,8 +231,10 @@ class Listener:
         self.line, self.pool = line, pool
         self.id = uuid.uuid4().hex
         self.watch = Watch()
+        self.joined = False     # whether it has been put forward as the newest
         self.on_watch = False
         self.passes = {}        # guild id -> its pass, while it runs
+        self.rest_until = 0     # when its passes can start
         self.glance, self.look = Every(GLANCE_EVERY), Every(LOOK_EVERY)
 
     def listen(self, until):
@@ -235,18 +243,17 @@ class Listener:
             event = self.line.next(timeout=0.5)
             if event:
                 self.hear(*event)
-            if self.glance() and (self.on_watch or self.line.up):
-                on_record = store.get_watch()
-                if on_record['newest'] != self.id:
-                    return self.hand_over(on_record['newest'])
-                if not self.on_watch:
-                    self.take_over(on_record)
-            if self.on_watch:
-                self.collect_passes()
-                # Off the line, it lets its watch run out (WATCH_FOR), and the
-                # sticky lambda's schedule does the rounds until it is back.
-                if self.line.up:
-                    self.start_passes()
+            try:
+                ended = self.keep_up()
+            except (BotoCoreError, ClientError) as e:
+                # The table is in trouble, and boto3's own tries haven't helped. No
+                # pass starts until a look has gone through, so none can still be
+                # running when the watch runs out and the schedule takes the rounds.
+                print(f'listener: table call failed -- {type(e).__name__}: {e}')
+                self.look.now()
+                continue
+            if ended:
+                return ended
         return 'ran out of time'
 
     def hear(self, name, message):
@@ -257,8 +264,27 @@ class Listener:
         self.on_line_since = time.time()
         self.watch.forget()
         self.look.now()
-        if not self.on_watch:
+        self.joined = self.on_watch
+
+    def keep_up(self):
+        """See to the watch and to the passes. Returns how this listener ended, once
+        it has."""
+        if self.line.up and not self.joined:
             store.join_watch(self.id)
+            self.joined = True
+        if (self.on_watch or self.line.up) and self.glance():
+            on_record = store.get_watch()
+            if on_record['newest'] != self.id:
+                return self.hand_over(on_record['newest'])
+            if not self.on_watch:
+                self.take_over(on_record)
+        if self.on_watch:
+            self.collect_passes()
+            # Off the line, it lets its watch run out (WATCH_FOR), and the sticky
+            # lambda's schedule does the rounds until it is back.
+            if self.line.up:
+                self.start_passes()
+        return None
 
     def take_over(self, on_record):
         """Go on watch, once the listener that was has said it is done or has not
@@ -268,7 +294,7 @@ class Listener:
         if not relieved and on_record.get('holds_until', 0) > time.time():
             return
         notes = on_record.get('notes') if relieved else None
-        if notes and notes['at'] >= self.on_line_since:
+        if notes and notes['heard_until_ms'] >= self.on_line_since * 1000:
             self.watch.carry_on(notes)
         self.on_watch = True
         print(f"listener {self.id[:8]}: on watch, {'carrying on' if self.watch.seen else 'afresh'}")
@@ -277,9 +303,11 @@ class Listener:
         """Let the last passes finish, then give the watch, if it was this one's,
         to the newest listener."""
         if self.on_watch:
+            heard_until = time.time()
             wait(self.passes.values())
             self.collect_passes()
-            store.hand_over_watch(self.id, newest, self.watch.notes() if self.line.up else None)
+            store.hand_over_watch(self.id, newest,
+                                  self.watch.notes(heard_until) if self.line.up else None)
         return f'left the watch to {newest[:8]}'
 
     def collect_passes(self):
@@ -288,8 +316,13 @@ class Listener:
 
     def start_passes(self):
         if self.look():
-            store.keep_watch(self.id, WATCH_FOR)
+            if store.keep_watch(self.id, WATCH_FOR):
+                # Nobody was on watch, so the sticky lambda's schedule may be in the
+                # middle of a pass. It stops after that one.
+                self.rest_until = time.time() + APART
             self.watch.look(store.all_configs())
+        if time.time() < self.rest_until:
+            return
         for guild_id in self.watch.ready(self.passes)[:PASSES - len(self.passes)]:
             self.passes[guild_id] = self.pool.submit(run_pass, self.watch.start(guild_id))
 

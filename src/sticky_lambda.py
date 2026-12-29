@@ -558,19 +558,19 @@ def run_guild(cfg, force=False, changed=False):
     so_far = read_day(_session, cfg, today, merged(by_channel))
     board = yesterdays_board(cfg, by_channel, today_day, force)
 
-    action = 'no sticky'
+    action, failed = 'no sticky', False
     if has_sticky:
         action, said = run_sticky(so_far, by_channel, board, now_local, force)
         notes = said + notes
     if cfg[store.LIVE_CHANNEL] or cfg['live_message']:
         # Its own try/except: it must never cost the channel its sticky, nor
-        # keep the pass from settling. One that failed is tried again on the
-        # next pass, which the new hour starts at the latest.
+        # keep the pass from settling.
         try:
             notes.append(run_live_scores(so_far, board, force))
         except Exception as e:
             traceback.print_exc()
             notes.append(f'live scores FAILED {type(e).__name__}: {e}')
+            failed = True
     if not force and action in ('unchanged', 'no sticky'):
         # 'unchanged' guarantees the sticky's channel ends on the single,
         # settled sticky.
@@ -578,6 +578,9 @@ def run_guild(cfg, force=False, changed=False):
                              'newest': newest_ids(by_channel),
                              'expires': time.monotonic() + PROBE_MAX_AGE}
     note = f' ({", ".join(notes)})' if notes else ''
+    if failed:
+        # The rest of the pass is done. Raising has the listener start another.
+        raise RuntimeError(f'{action}{note}')
     return f'{action}{note}'
 
 
@@ -625,10 +628,11 @@ def lambda_handler(event, context):
     both unless told otherwise. A pass that fails is the listener's to run again, so
     it raises.
 
-    The schedule does the rounds only while no listener is on watch, or a guild
-    could get two passes at once. The rest of the time it keeps this function
-    warm for the next message. The guild list comes from the table each round,
-    so onboarding a server (/setup) needs no deploy or schedule change.
+    The schedule does the rounds only while no listener is on watch, and stops
+    where it is once one comes on, or a guild could get two passes at once. The
+    rest of the time it keeps this function warm for the next message. The guild
+    list comes from the table each round, so onboarding a server (/setup) needs no
+    deploy or schedule change.
 
     Test events operate on the test channel with a default config so local runs
     never touch real user messages: {'test': true} plus optional 'channel_id'
@@ -674,13 +678,20 @@ def lambda_handler(event, context):
     summary = {}
     for i, cfg in enumerate(configs):
         gid = cfg['guild_id']
+        reason = None
         if context is not None \
                 and context.get_remaining_time_in_millis() < DEADLINE_MARGIN_MS:
             # Stop cleanly rather than letting Lambda kill the run mid-guild;
             # the start-offset rotation above spreads the deferral around.
-            print(f'sticky: out of time, deferring {len(configs) - i} guild(s)')
+            reason = 'out of time'
+        elif i and store.someone_listening():
+            # It goes over every guild itself, once this has had time to finish
+            # the one before.
+            reason = 'a listener came on watch'
+        if reason:
+            print(f'sticky: {reason}, deferring {len(configs) - i} guild(s)')
             for later in configs[i:]:
-                summary[later['guild_id']] = 'deferred: out of time'
+                summary[later['guild_id']] = f'deferred: {reason}'
             break
         started = time.monotonic()
         try:

@@ -1243,7 +1243,8 @@ result by seconds, and a server where nothing happens costs next to nothing.
   with notes on what is still due, and is done. Both were connected in the meantime, so
   nothing posted around a hand-over goes unheard. A listener that finds nobody on watch, or
   only one that hasn't been heard from for 90 seconds, starts afresh, with a pass over every
-  server.
+  server. It holds those back for ten seconds, in case the schedule (below) is in the middle
+  of one.
 - **What starts a pass** (`listener_lambda.Watch`).
   - A message or an edit in one of a server's scores channels, two seconds later, which gives
     Discord time to add the link preview the pass strips.
@@ -1264,14 +1265,19 @@ result by seconds, and a server where nothing happens costs next to nothing.
   they are, because people are talking below one, and with `'scores': false` it does nothing
   but put them back, because their having stopped is all that has happened. A server gets one
   pass at a time, ten seconds apart at least, and no more than three run at once, since the
-  account runs ten lambdas at most, clicks included. A pass that fails gets another after a
-  minute, then after two, four and so on.
+  account runs ten lambdas at most, clicks included. A pass that fails, or can't update the
+  live scores, gets another after a minute, then after two, four and so on up to an hour.
 - **Nobody on watch.** The sticky lambda also has a schedule of its own, every minute. While a
   listener is on watch (`store.someone_listening`), all that does is keep the function warm.
   With the listener broken, switched off or cut off from Discord, it goes over every server
-  itself. A probe skips the settled ones: it reads one message per scores channel, and stops
+  itself, and asks again before each one, so that it stops where it is once a listener is
+  back. A probe skips the settled ones: it reads one message per scores channel, and stops
   there if that is still the one the last pass left. The pictures are kept up to date
   meanwhile, but stay where they are.
+- **The table out of reach.** A listener carries on through an outage and keeps trying, but
+  starts no pass until it has extended its watch and read the settings again. So whatever it
+  has running is over by the time the watch runs out. The table itself refuses the watch to
+  one listener while another has it (`store.keep_watch`).
 - **The connection** (`gateway.Line`). It asks for `GUILD_MESSAGES` alone, an intent that
   needs no switch turned on in the Developer Portal. Without `MESSAGE_CONTENT` the events say
   who posted where but not what, which is enough: the pass reads the channel for itself.
