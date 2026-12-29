@@ -253,8 +253,9 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
 ## Games and per-server settings
 
 - Each game is one `GameSpec` in `game_parser.GAME_SPECS`, carrying its key, title, emoji,
-  metric, URL, puzzle-number function, match pattern, score parser, and `disabled` and
-  `off_rotation` flags.
+  metric, URL, puzzle-number function, match pattern, score parser, the type of drawing its
+  results get (`art`, see Pictures), and `disabled` and `off_rotation` flags. Whatever is
+  specific to one game goes there, never in a list of games or a check for one elsewhere.
 - Each game has six settings per guild (`store.GAME_FIELDS`), each a map holding just the
   games the guild has explicitly chosen for, even a choice that matches today's default,
   so a newly added game, or one a guild never touched, reaches it with its coded default
@@ -1032,7 +1033,7 @@ into a PNG by resvg, one small wheel and no browser.
 
 | Picture | Drawn by | Where |
 |---|---|---|
-| The scoreboard, or one game's results | `boards.py` | The posted board, the live scores channel, the Scores button |
+| The scoreboard, or one game's results | `boards.py`, `share_art.py` | The posted board, the live scores channel, the Scores button |
 | Top scores | `boards.py`, `share_art.py` | The commentary, once a day |
 | The leaderboard | `leaderboard.py` | The leaderboard channel, `/leaderboard` |
 | A player's card | `stats_card.py` | `/stats` |
@@ -1051,7 +1052,7 @@ into a PNG by resvg, one small wheel and no browser.
   faded column. They aren't in the line of names, so nobody is pinged for not playing.
 - **One game's results** (`boards.results_board`) take the scoreboard's place on a closed day
   with a single game played, whatever the rotation: every result drawn, on a tile each or,
-  where several fit on a line, in a list. The game's name and streak stand over them, a
+  for a drawing that fits on a line, in a list. The game's name and streak stand over them, a
   player's day streak goes by their name, and the games whose streaks ended go under it all,
   beside whoever lost their own. A day still open keeps to the scoreboard, since another
   game can come in at any time.
@@ -1059,11 +1060,13 @@ into a PNG by resvg, one small wheel and no browser.
   a rotation nobody has played another in 30 days) sees that game's results from the first
   one in, with its name in the header. Its Top scores are the three best, and its
   leaderboard trades the trays that compare games for how its results spread.
-- **Top scores** draws the best result in each game from the share its player posted
-  (`share_art.art`), or from the grid read out of the Wordle app's image: the first one in
-  where several are level, with the others' faces behind. A share is whatever somebody
-  typed, so a drawing takes only the marks it knows, and no word of the answer; a share
-  with none of them gets the game's emoji.
+- **Top scores** draws the best result in each game: the first one in where several are
+  level, with the others' faces behind.
+- **A drawn result** comes from the share its player posted, or from the grid read out of the
+  Wordle app's image. The types of drawing are in `share_art.py` (a line of squares, a column
+  a round, the time itself), and a game's `GameSpec.art` picks one and tells it what to look
+  for. A share is whatever somebody typed, so a drawing takes only the marks it was told of,
+  and no word of the answer; a share with none of them gets the game's emoji.
 - **The leaderboard** is two pages in one. The last 30 days: the standings, with a bead for
   each day played; who wins each game most, the rivals and the closest finishes, which each
   take three meetings to count; and the longest streaks. All time: days won and the longest

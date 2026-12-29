@@ -14,7 +14,7 @@ from draw import (INK, LEFT, MEDAL, MUTED, SHOWN, STEEL, TEAL, TEXT, TOP, TRACK,
                   text)
 from game_parser import SCORING_OFF, game_sort_key, shown_streak
 from history import SPECS, Day, brief, detail, printed, short_date
-from share_art import ACROSS, art
+from share_art import ACROSS
 from stats import place
 
 GAP = 9                           # between two tiles
@@ -280,12 +280,29 @@ def _label(cx, y, name, room):
                    for i, part in enumerate(lines))
 
 
+# --- A result, drawn --------------------------------------------------------------------
+
+def _art(r, cx, cy, size=52):
+    """A result drawn off its share the way its game says to (GameSpec.art), or
+    the game's emoji at `size` where there is no share or nothing in it to draw."""
+    spec = SPECS[r.game]
+    drawing = spec.art.draw(r.share, cx, cy) if r.share else None
+    return drawing or emoji(cx, cy, spec.emoji, size)
+
+
+def _note(r):
+    """What goes where the score would, for a drawing that is the score itself."""
+    return SPECS[r.game].art.note(r.share) if r.share else None
+
+
+def _score(right, y, r, size):
+    """A result's score, in the corner over its drawing."""
+    note = _note(r)
+    return (text(right, y, brief(r), size, 700, anchor='end') if note is None
+            else text(right, y, note, 15, 600, MUTED, 'end'))
+
+
 # --- The results in one game ------------------------------------------------------------
-
-# The games whose shares draw as a single line, so several results make a list.
-ONE_LINE = {'krillion', 'chainle', 'dialed_color', 'dialed_color2', 'bandle', 'biscuit', 'quizl'}
-NARROW = {'wordle', 'connections', 'sports'}     # a grid four or five squares across
-
 
 def results_board(board, game):
     """Every result in the day's one game, drawn. A server that plays no other
@@ -301,7 +318,7 @@ def results_board(board, game):
     least = max([narrowest(title, date, board.streak),
                  *(2 * LEFT + _title_width(g, streaks.get(g)) for g in named)])
     several = len(board.day.games[game]) + len(board.sat_out) > 1
-    lay_out = _listed if several and game in ONE_LINE else _on_tiles
+    lay_out = _listed if several and SPECS[game].art.one_line else _on_tiles
     out, width, bottom = lay_out(board, game, top, least)
     if named:
         out += _game_name(LEFT, TOP + 10, game, streaks.get(game))
@@ -365,9 +382,9 @@ def _on_tiles(board, game, top, least):
     streak by not playing."""
     rows, away = _ranked(board, game), board.sat_out
     days = {r.uid: _days(board, r.uid, game) for r in rows}
-    # A grid's tile is only as wide as a name, so a streak beside one widens it.
+    # A slim tile is only as wide as a name, so a streak beside one widens it.
     widest = max(tag_width(streak, 12) for streak in days.values())
-    tw, th = (124 + widest if game in NARROW else 184), 186
+    tw, th = (124 + widest if SPECS[game].art.slim else 184), 186
     spots, width, bottom = _tiled(len(rows) + len(away), tw, th, top, least)
 
     def named(uid, x, y):
@@ -382,9 +399,9 @@ def _on_tiles(board, game, top, least):
         own = board.streaks.get((r.uid, game))
         ring = None if r.poop else MEDAL.get(r.place)
         out += rect(x, y, tw, th, INK, 12) + face(r.uid, x + 29, y + 29, 18, ring)
-        out += text(x + tw - 12, y + (20 if own else 29), brief(r), 21, 700, anchor='end')
+        out += _score(x + tw - 12, y + (20 if own else 29), r, 21)
         out += streak_tag(x + tw - 6 - tag_width(own, 14) / 2, y + 41.5, own, 14) if own else ''
-        out += art(r, x + tw / 2, y + 105) + named(r.uid, x, y)
+        out += _art(r, x + tw / 2, y + 105) + named(r.uid, x, y)
     for uid, (x, y) in zip(away, spots[len(rows):]):
         out += rect(x, y, tw, th, INK, 12, 0.5)
         out += faded(face(uid, x + tw / 2, y + 66, 26) + named(uid, x, y))
@@ -421,7 +438,7 @@ def _listed(board, game, top, least):
     out, y = '', top + 14
     for r in rows:
         out += place_mark(LEFT + 12, y, r.place) + named(r.uid, y) + in_game(r.uid, y)
-        out += art(r, right - tags - 22 - ACROSS / 2, y, 22)
+        out += _art(r, right - tags - 22 - ACROSS / 2, y, 22)
         out += text(width - LEFT, y, brief(r), 23, 700, anchor='end')
         y += step
     for uid in away:
@@ -456,7 +473,7 @@ def _panel(board, r, level, x, y):
     out = rect(x, y, PANEL_W, PANEL_H, INK, 12)
     out += emoji(x + 21, y + 21, SPECS[r.game].emoji, 19)
     out += text(x + 37, y + 21, fit(SPECS[r.game].title, 16, PANEL_W - 52, 600), 16, 600)
-    out += art(r, x + PANEL_W / 2, y + 84)
+    out += _art(r, x + PANEL_W / 2, y + 84)
     behind = level[:2]
     for i, other in reversed(list(enumerate(behind, 1))):
         out += face(other.uid, x + 32 + i * 15, y + PANEL_H - 32, 21, INK)
@@ -466,7 +483,9 @@ def _panel(board, r, level, x, y):
         everyone = f'{name} +{len(level)}' if level else name
     out += face(r.uid, x + 32, y + PANEL_H - 32, 21, INK if behind else None)
     out += shrunk(left + 1, y + PANEL_H - 46, everyone, 14, PANEL_W - (left - x) - 10, 500, MUTED)
-    return out + shrunk(left, y + PANEL_H - 22, printed(r), 30, x + PANEL_W - 10 - left, 700)
+    note, room = _note(r), x + PANEL_W - 10 - left
+    return out + (shrunk(left, y + PANEL_H - 22, printed(r), 30, room, 700) if note is None
+                  else shrunk(left + 1, y + PANEL_H - 24, note, 17, room, 600, least=0.6))
 
 
 def _podium(board, game):
@@ -478,8 +497,8 @@ def _podium(board, game):
     out = ''
     for r, (x, y) in zip(rows, spots):
         out += rect(x, y, PANEL_W, PANEL_H, INK, 12) + place_mark(x + 26, y + 32, r.place)
-        out += text(x + PANEL_W - 14, y + 33, brief(r), 40, 700, anchor='end')
-        out += art(r, x + PANEL_W / 2, y + 98)
+        out += _score(x + PANEL_W - 14, y + 33, r, 40)
+        out += _art(r, x + PANEL_W / 2, y + 98)
         out += face(r.uid, x + 27, y + PANEL_H - 27, 16)
         out += shrunk(x + 51, y + PANEL_H - 27, board.name(r.uid), 16, PANEL_W - 61)
     return card(title, date, out, bottom - TOP, TEAL, width)
