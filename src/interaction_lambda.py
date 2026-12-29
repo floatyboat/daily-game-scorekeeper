@@ -9,22 +9,21 @@ from zoneinfo import ZoneInfo
 from nacl.signing import VerifyKey
 
 from game_parser import (
-    build_games, compute_puzzle_numbers, format_scoreboard_components,
-    make_timestamp_checker, game_sort_key, match_suggestion, GAME_SPECS,
-    game_link_button, sticky_row_games,
-    SCORING_PER_GAME, SCORING_OFF, tier_examples, ACED,
-    PLACE_EMOJI, BELOW_PODIUM, POOP_MEDAL, NO_SHOW_SCORE, CHAMPION_EMOJI,
+    build_games, compute_puzzle_numbers, game_sort_key, match_suggestion,
+    game_link_button, sticky_row_games, SCORING_PER_GAME, SCORING_OFF, tier_examples,
+    ACED, PLACE_EMOJI, BELOW_PODIUM, CHAMPION_EMOJI,
 )
+from pictures import scoreboard_picture, stats_picture
 from scoreboard import (
     DISCORD_API_BASE, make_session, fetch_messages, fetch_day, merged,
-    reference_date, parse_results, build_avatar_pool, build_name_map, safe_guild_id,
-    gather_streaks, gather_player_stats, is_sticky_message, bot_standing,
-    missing_permissions, listing, permission_list,
+    reference_date, safe_guild_id, gather_streaks, is_sticky_message, bot_standing,
+    missing_permissions, listing, permission_list, send,
     GAMES_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
     TEXT_CHANNEL_TYPES, PERM_ADMINISTRATOR, PERM_MANAGE_GUILD, CHANNEL_NEEDS,
     MAX_BUTTONS_PER_ROW, MAX_PLAY_GAMES, MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL,
     FLAG_IS_COMPONENTS_V2,
 )
+from server_day import archived_days, read_day
 import setup_panel
 import store
 
@@ -78,9 +77,9 @@ def guild_cfg(guild_id, strict=False):
     return store.default_config(guild_id)
 
 
-def fetch_today_results(channel_id, cfg):
-    """Read today's messages in each scores channel (scoreboard.fetch_day) and
-    parse today's game results.
+def read_today(channel_id, cfg):
+    """Today so far (a server_day.ServerDay), off a fresh read of each scores
+    channel (scoreboard.fetch_day).
 
     Shared by the Games and Scores buttons and /stats, so all three reflect the
     same live view of the server's day: every scores channel, wherever the view
@@ -89,25 +88,12 @@ def fetch_today_results(channel_id, cfg):
     servers' days; a deferred view has no 3-second clock to beat anyway, and
     the daily summary lambda is the source of truth for the full archive, this
     a live preview.
-
-    Returns (results, puzzle_numbers, today, rotation, names) -- rotation is
-    store.current_rotation's key list for today, or None when the day is
-    unrestricted, and names is the display-name map the scoreboard falls back
-    to when it has to trade mentions for room inside Discord's text budget.
     """
     tz = ZoneInfo(cfg['timezone'])
     today = reference_date(datetime.now(tz), tz, cfg['hours_after_midnight'])
-    rotation = store.current_rotation(cfg, store.day_str(today))
-    messages = merged(fetch_day(_session, store.input_channels(cfg) or [channel_id], today, tz,
-                                cfg['hours_after_midnight']))
-    checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
-                                     cfg['time_window_hours'])
-    avatar_pool = build_avatar_pool(_session, messages, checker, cfg['guild_id'])
-    results, puzzle_numbers = parse_results(
-        messages, today, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-        keys=store.counted_games(cfg), guild_id=cfg['guild_id'], avatar_hashes=avatar_pool,
-    )
-    return results, puzzle_numbers, today, rotation, build_name_map(messages)
+    return read_day(_session, cfg, today, merged(
+        fetch_day(_session, store.input_channels(cfg) or [channel_id], today, tz,
+                  cfg['hours_after_midnight'])))
 
 
 def _ephemeral(content, components=None):
@@ -118,36 +104,28 @@ def _ephemeral(content, components=None):
     return {'type': 4, 'data': data}
 
 
-def build_scoreboard_response(channel_id, guild_id=None, cfg=None):
-    """Build today's scoreboard as an ephemeral Components V2 reply.
+# --- The live views -------------------------------------------------------------
+# The replies to the Scores button, /stats and the Games button (or /play), each
+# as what live_view returns: the message's fields, and the picture over them or
+# None.
+
+PICTURE_REPLY = {'flags': FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2}
+
+
+def scores_view(channel_id, cfg, pictures):
+    """Today's scoreboard: its picture, or the same in words for a day with
+    nothing on it and a reply that can't carry one.
 
     Streaks ride along when the store is reachable: live views show a streak
     kept alive today as current + 1 (SPEC.md), so the board updates the moment
     someone plays.
     """
-    cfg = cfg or guild_cfg(guild_id)
-    results, puzzle_numbers, today, rotation, names = fetch_today_results(channel_id, cfg)
-
-    counted = store.counted_games(cfg)
-    streaks = gather_streaks(guild_id, today, results, build_games(puzzle_numbers, counted),
-                             cfg['minimum_players'])
-    components = format_scoreboard_components(
-        results, today, puzzle_numbers,
-        title="Today's Scores", minimum_players=cfg['minimum_players'], streaks=streaks,
-        counted=counted, rotation=rotation,
-        rotation_off=cfg['rotation_off_mode'], names=names,
-        scoring=cfg['scoring'], live=True,
-    )
-
-    # V2 messages can't have a content field, so the builder's output goes
-    # directly into components.
-    return {
-        "type": 4,
-        "data": {
-            "flags": FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2,
-            "components": components,
-        },
-    }
+    today = read_today(channel_id, cfg)
+    board = today.board()
+    if pictures and board.day.games:
+        return PICTURE_REPLY, scoreboard_picture(board, today.roster)
+    return {**PICTURE_REPLY,
+            'components': today.text_board(title="Today's Scores", live=True)}, None
 
 
 STATS_NO_GUILD = ("\U0001F4CA Stats are per-server — run this in a server "
@@ -157,87 +135,23 @@ STATS_EMPTY = ("\U0001F4CA No stats yet — post a result in the scoreboard chan
                "and your first streak starts today.")
 
 
-def _stats_lines(bundle):
-    """The per-game body of /stats: one line per game with a live streak, then
-    a single subtext line naming the rest.
+def stats_view(channel_id, cfg, user_id, pictures):
+    """The invoker's own card (stats_card.py). There is no telling it in words,
+    so without its picture the reply asks them to try again.
 
-    Ordered by the streak the player is actually being shown, so the view leads
-    with what they're most at risk of losing. Games whose streak has lapsed are
-    named but not numbered -- "0" reads as a score, and the honest content is
-    just that the streak is over.
+    Today is read off the scores channels rather than wherever /stats was typed:
+    they are where results are posted, so only they can tell whether today
+    already counts.
     """
-    specs = {spec.key: spec for spec in GAME_SPECS}
-    # A game dropped from GAME_SPECS keeps its stored history but has no title
-    # to render it under, so it falls out here rather than showing a raw key.
-    entries = [(specs[key], st) for key, st in bundle['games'].items() if key in specs]
-    entries.sort(key=lambda e: (-e[1]['current'], -e[1]['best'], e[0].title.lower()))
-
-    lines, lapsed = [], []
-    for spec, st in entries:
-        if not st['current']:
-            lapsed.append(spec.title)
-            continue
-        # best == current is the same number twice; it earns its place only
-        # once the player has been further than they are now.
-        best = f" · best {st['best']}" if st['best'] > st['current'] else ''
-        lines.append(f"{spec.emoji} {spec.title} — \U0001F525{st['current']}{best}")
-    if lapsed:
-        lines.append(f"-# No active streak: {', '.join(lapsed)}")
-    return lines
-
-
-def format_stats(bundle, ref_date):
-    """/stats as one markdown message, or the empty state for a new player."""
-    overall = bundle['overall']
-    lines = _stats_lines(bundle)
-    if not overall['plays'] and not lines:
-        return STATS_EMPTY
-
-    plays = overall['plays']
-    played = f"{plays} play" + ('' if plays == 1 else 's')
-    head = [f"### \U0001F4CA Your Stats — {ref_date.strftime('%B %d, %Y')}"]
-    if overall['current']:
-        best = (f" · best {overall['best']}"
-                if overall['best'] > overall['current'] else '')
-        head.append(f"\U0001F525 **{overall['current']}-day streak**{best} · {played}")
-    else:
-        # No live overall streak still has a story: what they've done, and the
-        # furthest they've taken it.
-        head.append(f"{played} · best streak {overall['best']}")
-    if lines:
-        head.append('')
-        head.append('**Streaks by game**')
-    return "\n".join(head + lines)
-
-
-def build_stats_response(channel_id, user_id=None, guild_id=None, cfg=None):
-    """The invoker's own streaks, as an ephemeral reply.
-
-    Today's live parse (fetch_today_results) reads the scores channels rather
-    than wherever /stats was typed: they are where results are posted, so
-    only they can tell whether today already counts.
-    """
-    if not guild_id or not user_id:
-        return _ephemeral(STATS_NO_GUILD)
-    cfg = cfg or guild_cfg(guild_id)
-
-    try:
-        results, puzzle_numbers, today, _, _ = fetch_today_results(channel_id, cfg)
-    except Exception as e:
-        # Today's parse only decides whether today counts yet; stored history is
-        # the substance, so a channel hiccup costs a day, not the whole reply.
-        print(f'stats: live parse failed, showing stored history -- '
-              f'{type(e).__name__}: {e}')
-        tz = ZoneInfo(cfg['timezone'])
-        today = reference_date(datetime.now(tz), tz, cfg['hours_after_midnight'])
-        results, puzzle_numbers = {}, compute_puzzle_numbers(today)
-
-    bundle = gather_player_stats(
-        guild_id, user_id, today, results,
-        build_games(puzzle_numbers, store.counted_games(cfg)), cfg['minimum_players'])
-    if bundle is None:
-        return _ephemeral(STATS_UNAVAILABLE)
-    return _ephemeral(format_stats(bundle, today))
+    guild_id, end = cfg['guild_id'], cfg['last_finalized_day']
+    if not (guild_id and user_id):
+        return _ephemeral(STATS_NO_GUILD)['data'], None
+    if not pictures:
+        return _ephemeral(STATS_UNAVAILABLE)['data'], None
+    today = read_today(channel_id, cfg)
+    picture = stats_picture(archived_days(cfg), end or store.prev_day_str(today.day),
+                            today.history, user_id, today.roster)
+    return (PICTURE_REPLY, picture) if picture else (_ephemeral(STATS_EMPTY)['data'], None)
 
 
 # --- /help and the one-time welcome ----------------------------------------------
@@ -249,7 +163,7 @@ def build_stats_response(channel_id, user_id=None, guild_id=None, cfg=None):
 HELP_HEADING = "### ❓ How the scoreboard works"
 
 
-def _scoring_blurb(mode, board, rotation, shame=True, crown_on_sticky=False):
+def _scoring_blurb(mode, board, rotation, crown_on_sticky=False):
     crown = 'takes the \U0001F451 on the morning board' if board else 'takes the \U0001F451'
     if crown_on_sticky:
         crown += f', and the {CHAMPION_EMOJI} on the sticky until the next one'
@@ -263,14 +177,21 @@ def _scoring_blurb(mode, board, rotation, shame=True, crown_on_sticky=False):
     # server running without one says plain "any game"; the scale is the same
     # either way (first place is worth the day's turnout).
     where = "any of today's games" if rotation else 'any game'
-    # The other half of a scale built on the day's turnout: skipping a game
-    # puts you under everyone who played it. The board draws that as a poop, so
-    # it is explained here -- but only where there is a board to see it on.
-    skipped = (f" Sit one out and you place last in it ({POOP_MEDAL} "
-               f"{NO_SHOW_SCORE})." if board and shame else '')
     return (f"first place in {where} is worth **the number of players "
             "who showed up today**, one fewer for each place below; the most points "
-            f"across the day {crown}.{skipped}")
+            f"across the day {crown}.")
+
+
+def _streaks_blurb(board, sticky):
+    """Whose streak each number is, on what the server has."""
+    if board:
+        where = ("The board has the server's beside each game and yours on your scores; "
+                 "`/stats` has every one of yours.")
+    elif sticky:
+        where = "The fire on the sticky is the server's; `/stats` has yours."
+    else:
+        where = "`/stats` has yours."
+    return f"a scoring result a day keeps yours alive. {where}"
 
 
 def build_help_text(cfg):
@@ -300,11 +221,7 @@ def build_help_text(cfg):
     day = (f"\U0001F550 **The day**: starts at {start:02d}:00 ({cfg['timezone']}) and "
            f"results count for {cfg['time_window_hours']} hours"
            + (f"; the board for it posts at {store.post_hour(cfg):02d}:00." if board else '.'))
-    fire = [where for where, on in (('the board', board), ('the sticky', sticky)) if on]
-    streaks = ("\U0001F525 **Streaks**: a scoring result a day keeps yours alive. "
-               + (f"The fire on {listing(fire)} is the server's; `/stats` shows yours."
-                  if fire else "`/stats` shows yours."))
-    points = _scoring_blurb(cfg['scoring'], board, cfg['rotation_enabled'], cfg['daily_shame'],
+    points = _scoring_blurb(cfg['scoring'], board, cfg['rotation_enabled'],
                             crown_on_sticky=board and sticky and cfg['sticky_crown'])
     lines = [
         HELP_HEADING,
@@ -314,7 +231,7 @@ def build_help_text(cfg):
         f"\U0001F3C6 **Points**: {points}",
         f"\U0001F504 **Today's games**: {rotation}",
         day,
-        streaks,
+        f"\U0001F525 **Streaks**: {_streaks_blurb(board, sticky)}",
     ]
     # Reactions go on as the sticky pass counts each result, so no sticky, none.
     reacting = store.games_with(cfg, store.REACTIONS) if cfg['reactions_enabled'] and sticky else []
@@ -328,7 +245,7 @@ def build_help_text(cfg):
                      f"otherwise), and how it went on top of that ({listed}), plus a "
                      f"flourish or two on the best of them. Every face but the "
                      f"{tiers[ACED]} is picked at random, so no two days read the same.")
-    lines.append("-# `/play` today's games · `/stats` your streaks · `/suggest` propose a "
+    lines.append("-# `/play` today's games · `/stats` your record here · `/suggest` propose a "
                  "game · `/help` this again")
     return '\n'.join(lines)
 
@@ -467,7 +384,7 @@ def log_interaction(body):
     print(json.dumps(describe_interaction(body)))
 
 
-def unplayed_games(channel_id, cfg, user_id=None, guild_id=None):
+def unplayed_games(channel_id, cfg, user_id=None):
     """Today's /play games the presser hasn't logged yet, plus the live
     results and streak bundle backing them, plus the keys the sticky is
     showing as buttons right now.
@@ -486,21 +403,16 @@ def unplayed_games(channel_id, cfg, user_id=None, guild_id=None):
     presser's filter: it has to name the same set sticky_lambda rendered for
     the channel, which knows nothing about who is looking.
     """
-    today = None
-    rotation = None
     try:
-        results, puzzle_numbers, today, rotation, _ = fetch_today_results(channel_id, cfg)
+        today = read_today(channel_id, cfg)
+        counted, results, streaks, rotation = (today.games, today.results, today.streaks,
+                                               today.rotation)
     except Exception:
         # Counts are a nice-to-have; never let a fetch/parse hiccup block the
         # core action. Fall back to today's games with no counts or streaks --
         # and no rotation filter, the same fail-open the rest of this takes.
-        results, puzzle_numbers = {}, compute_puzzle_numbers(datetime.utcnow())
-
-    counted = build_games(puzzle_numbers, store.counted_games(cfg))
-    streaks = None
-    if today is not None:
-        streaks = gather_streaks(guild_id, today, results, counted,
-                                 cfg['minimum_players'])
+        counted = build_games(compute_puzzle_numbers(datetime.utcnow()), store.counted_games(cfg))
+        results, streaks, rotation = {}, None, None
     play = set(store.games_with(cfg, store.PLAY))
     games = [g for g in counted if g.key in play]
 
@@ -521,8 +433,8 @@ STICKY_GAMES_MESSAGE = ("\U0001F389 You've played everything but today's games! 
                         "or `/play all:true` for one list")
 
 
-def build_play_response(channel_id, user_id=None, guild_id=None, cfg=None, show_all=False):
-    """Build an ephemeral message with link buttons for the games on /play.
+def play_view(channel_id, cfg, user_id=None, show_all=False):
+    """Link buttons for the games on /play.
 
     When user_id is known, only games that user hasn't logged today are shown,
     so the list is personal to whoever pressed the button. It is the
@@ -542,9 +454,7 @@ def build_play_response(channel_id, user_id=None, guild_id=None, cfg=None, show_
     listed; with no reachable store the order falls back to live count then
     title.
     """
-    cfg = cfg or guild_cfg(guild_id)
-    games, results, streaks, rotation, on_sticky = unplayed_games(
-        channel_id, cfg, user_id, guild_id)
+    games, results, streaks, rotation, on_sticky = unplayed_games(channel_id, cfg, user_id)
     game_streaks = (streaks or {}).get('games', {})
 
     rot = set(rotation) if rotation is not None else None
@@ -604,13 +514,8 @@ def build_play_response(channel_id, user_id=None, guild_id=None, cfg=None, show_
     # Components V2, which is what lets the list run past five rows: it counts
     # every row and button against one cap instead (scoreboard.MAX_PLAY_GAMES).
     # V2 has no content field, so the line above rides in a text display.
-    return {
-        "type": 4,
-        "data": {
-            "flags": FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2,
-            "components": [{"type": 10, "content": content}] + action_rows,
-        },
-    }
+    return {'flags': FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2,
+            'components': [{'type': 10, 'content': content}] + action_rows}
 
 
 # --- Deferred replies for the live views ---------------------------------------
@@ -681,28 +586,25 @@ if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
               f'{type(_e).__name__}: {_e}')
 
 
-def build_live_response(action, channel_id, user_id=None, guild_id=None, cfg=None,
-                        show_all=False):
-    """The reply for one live view, as a complete interaction response.
-
-    Single entry point for both phases: phase two PATCHes its ['data'] over the
-    placeholder, and the inline fallback returns it whole.
-    """
-    cfg = cfg or guild_cfg(guild_id)
-    if action == ACTION_SCORES:
-        return build_scoreboard_response(channel_id, guild_id, cfg)
-    if action == ACTION_STATS:
-        return build_stats_response(channel_id, user_id, guild_id, cfg)
-    return build_play_response(channel_id, user_id, guild_id, cfg, show_all)
+def live_view(work, cfg, pictures=True):
+    """The reply to one click (defer's record of it), as the message's fields
+    and the picture to go over them, or None. pictures=False asks for one that
+    does without."""
+    channel_id, user_id = work['channel_id'], work.get('user_id')
+    if work['action'] == ACTION_SCORES:
+        return scores_view(channel_id, cfg, pictures)
+    if work['action'] == ACTION_STATS:
+        return stats_view(channel_id, cfg, user_id, pictures)
+    return play_view(channel_id, cfg, user_id, work.get('show_all')), None
 
 
 def defer(action, body):
     """ACK now; hand the work to a second invocation.
 
     Falls back to answering inline whenever the self-invoke can't be made -- no
-    lambda:InvokeFunction on the role, a throttle, or a local run. That is
-    precisely the old behaviour, so the surface keeps working; it is just back to
-    racing the 3-second clock, which is where it started.
+    lambda:InvokeFunction on the role, a throttle, or a local run -- in words,
+    since a picture only goes up with an edit. The surface keeps working; it is
+    just racing the 3-second clock.
     """
     work = {
         'action': action,
@@ -720,35 +622,36 @@ def defer(action, body):
         # Discord accepts on a defer, so the Scores board sets IS_COMPONENTS_V2
         # on the follow-up edit -- which is where Discord wants it anyway.
         return {'type': 5, 'data': {'flags': FLAG_EPHEMERAL}}
-    guild_id = interaction_guild_id(body)
-    return build_live_response(action, body['channel_id'], interaction_user_id(body),
-                               guild_id, guild_cfg(guild_id), work['show_all'])
+    data, _ = live_view(work, guild_cfg(interaction_guild_id(body)), pictures=False)
+    return {'type': 4, 'data': data}
 
 
 def run_deferred(work):
-    """Phase two: build the real reply and edit it over the placeholder."""
-    channel_id = work['channel_id']
-    guild_id = work.get('guild_id') or safe_guild_id(_session, channel_id)
-    try:
-        data = build_live_response(work['action'], channel_id,
-                                   work.get('user_id'), guild_id,
-                                   show_all=work.get('show_all'))['data']
-    except Exception as e:
-        traceback.print_exc()
+    """Phase two: edit the real reply over the placeholder. One whose picture
+    can't be drawn or sent is answered in words instead."""
+    guild_id = work.get('guild_id') or safe_guild_id(_session, work['channel_id'])
+    cfg = guild_cfg(guild_id)
+    placeholder = (f"{DISCORD_API_BASE}/webhooks/{work['application_id']}/{work['token']}"
+                   "/messages/@original")
+    answered = False
+    for pictures in (True, False):
+        try:
+            send(_session, 'PATCH', placeholder, *live_view(work, cfg, pictures))
+            answered = True
+            break
+        except Exception as e:
+            traceback.print_exc()
+            sorry = f'Something went wrong ({type(e).__name__}) — try again shortly.'
+    if not answered:
         # The placeholder would otherwise sit on "thinking" until it expires, so
         # always leave something readable behind.
-        data = {'content': f'Something went wrong ({type(e).__name__}) — try again shortly.'}
-    r = _session.patch(
-        f"{DISCORD_API_BASE}/webhooks/{work['application_id']}/{work['token']}"
-        f"/messages/@original", json=data)
-    if not r.ok:
-        print(f'defer: follow-up edit failed {r.status_code} {r.text[:200]}')
+        _session.patch(placeholder, json={'content': sorry})
     # The one-time explainer rides under the view, after it -- a newcomer's
     # first click gets what they asked for first and the rules second.
-    welcomed = r.ok and welcome_if_new(guild_id, work.get('user_id'),
-                                       work['application_id'], work['token'])
+    welcomed = answered and welcome_if_new(guild_id, work.get('user_id'),
+                                           work['application_id'], work['token'])
     return {'statusCode': 200,
-            'body': json.dumps({'deferred': work['action'], 'edit': r.status_code,
+            'body': json.dumps({'deferred': work['action'], 'answered': answered,
                                 'welcomed': welcomed})}
 
 
@@ -774,14 +677,14 @@ def access_problem(channel_id, missing):
             "in that channel's permissions, then pick it again.")
 
 
-def resolve_channel(channel_id, guild_id, standing):
+def resolve_channel(channel_id, guild_id, needs, member_and_roles):
     """(channel, None) when channel_id is a text channel of this guild in which
-    the bot holds every permission CHANNEL_NEEDS names, else (None,
-    user-facing error). This is the real gate: a channel the bot can't read
-    can't be parsed, and one it can't send in can't be posted to, so refuse it
-    now with instructions instead of silently going dark later.
+    the bot holds every permission in `needs`, else (None, user-facing error).
+    This is the real gate: a channel the bot can't read can't be parsed, and
+    one it can't send in can't be posted to, so refuse it now with instructions
+    instead of silently going dark later.
 
-    standing is the bot's (member, roles) in the guild (scoreboard.bot_standing),
+    member_and_roles is the bot's standing in the guild (scoreboard.bot_standing),
     read once for every channel a save checks, or None when that read failed.
     A channel the bot can't see answers nothing about the rest, so its
     instructions name all of them. Without its standing, a channel the bot
@@ -793,13 +696,13 @@ def resolve_channel(channel_id, guild_id, standing):
     except Exception:
         return None, "Couldn't reach Discord to check that channel — try again."
     if not r.ok:
-        return None, access_problem(channel_id, CHANNEL_NEEDS)
+        return None, access_problem(channel_id, needs)
     ch = r.json()
     if str(ch.get('guild_id')) != str(guild_id):
         return None, 'That channel belongs to a different server.'
     if ch.get('type') not in TEXT_CHANNEL_TYPES:
         return None, 'Pick a text or announcement channel.'
-    missing = missing_permissions(ch, CHANNEL_NEEDS, *standing) if standing else 0
+    missing = missing_permissions(ch, needs, *member_and_roles) if member_and_roles else 0
     if missing:
         return None, access_problem(channel_id, missing)
     return ch, None
@@ -823,7 +726,7 @@ def setup_reply(cfg, status=(), update=False):
     """The panel as an interaction response: a new ephemeral reply, or with
     update=True an edit of the message the press or the submitted form came
     from."""
-    components = setup_panel.panel(cfg, status)
+    components = setup_panel.panel(cfg, standing(cfg), status)
     if update:
         return {'type': 7, 'data': {'flags': FLAG_IS_COMPONENTS_V2, 'components': components}}
     return {'type': 4, 'data': {'flags': FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2,
@@ -832,8 +735,9 @@ def setup_reply(cfg, status=(), update=False):
 
 def standing(cfg):
     """The server's gather_streaks bundle across every game, as of today: what
-    orders the game pages most-played first, the order its parse tries them
-    in. None where the store can't serve it, which orders them by title."""
+    puts every list of games in /setup most-played first, the order its parse
+    tries them in. None where the store can't serve it, which orders them by
+    title."""
     tz = ZoneInfo(cfg['timezone'])
     today = reference_date(datetime.now(tz), tz, cfg['hours_after_midnight'])
     return gather_streaks(cfg['guild_id'], today, {}, build_games(compute_puzzle_numbers(today)))
@@ -874,7 +778,7 @@ def handle_setup(body, guild_id):
     if here:
         updates, problems = checked_channels({store.BOARD_CHANNEL: here}, guild_id, cfg)
         save_settings(guild_id, cfg, setup_panel.BASICS, updates, problems)
-    return setup_panel.form(setup_panel.BASICS, {**cfg, store.BOARD_CHANNEL: here})
+    return setup_panel.form(setup_panel.BASICS, {**cfg, store.BOARD_CHANNEL: here}, standing(cfg))
 
 
 def handle_setup_component(body, guild_id):
@@ -892,7 +796,7 @@ def handle_setup_component(body, guild_id):
         return _ephemeral('That panel is out of date. Run `/setup` again.')
     cfg = guild_cfg(guild_id, strict=True)
     if key is not None:
-        return setup_panel.form(key, cfg)
+        return setup_panel.form(key, cfg, standing(cfg))
     if spec is not None:
         return setup_panel.game_form(spec, cfg)
     if page == setup_panel.PANEL:
@@ -925,19 +829,21 @@ def checked_channels(updates, guild_id, cfg):
     refused channel leaves its field as stored, or for the extra scores
     channels, leaves the list without it.
     """
-    adding = list(dict.fromkeys(
-        cid for field in store.CHANNEL_FIELDS for cid in store.channel_ids(updates.get(field))
-        if cid not in store.channel_ids(cfg[field])))
+    adding = {}   # channel id -> what the bot needs there, for all it is picked for
+    for field in store.CHANNEL_FIELDS:
+        for cid in store.channel_ids(updates.get(field)):
+            if cid not in store.channel_ids(cfg[field]):
+                adding[cid] = adding.get(cid, 0) | CHANNEL_NEEDS[field]
     if not adding:
         return updates, []
     try:
-        standing = bot_standing(_session, guild_id, DISCORD_BOT_ID)
+        member_and_roles = bot_standing(_session, guild_id, DISCORD_BOT_ID)
     except Exception as e:
         print(f'setup: permission checks skipped -- {type(e).__name__}: {e}')
-        standing = None
+        member_and_roles = None
     problems, refused = [], set()
-    for cid in adding:
-        _, err = resolve_channel(cid, guild_id, standing)
+    for cid, needs in adding.items():
+        _, err = resolve_channel(cid, guild_id, needs, member_and_roles)
         if err:
             problems.append(err)
             refused.add(cid)

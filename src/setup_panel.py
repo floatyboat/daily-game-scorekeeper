@@ -31,8 +31,7 @@ from zoneinfo import ZoneInfo
 
 import commentary
 import store
-from game_parser import (CHAMPION_EMOJI, GAME_SPECS, NO_SHOW_SCORE, POOP_MEDAL, SCORING_OFF,
-                         SCORING_PLACEMENT, game_sort_key, shown_streak)
+from game_parser import CHAMPION_EMOJI, GAME_SPECS, SCORING_OFF, game_sort_key, shown_streak
 from scoreboard import (MAX_PLAY_GAMES, MAX_SELECT_OPTIONS, TEXT_CHANNEL_TYPES, listing,
                         reference_date)
 
@@ -81,7 +80,8 @@ class Catalog:
     per-game setting across every game, the commentary kinds -- stored as
     overrides of each entry's coded default.
 
-        entries  () -> the entries, in menu order; each has a `key`
+        entries  standing (see ranked) -> the entries, in menu order; each has
+                 a `key`
         option   entry -> its menu option, minus the tick
         enabled  (entry, overrides) -> whether it is on for the server
         cap      the most picks a server may have, or None
@@ -98,14 +98,17 @@ class Catalog:
         never chosen stays absent and keeps following its coded default, which
         is how an entry added later reaches every server with its own."""
         chosen = dict(stored)
-        for e in self.entries():
+        for e in self.entries(None):
             if (e.key in picked) != self.enabled(e, stored):
                 chosen[e.key] = e.key in picked
         return chosen
 
 
-def _games_by_title():
-    return sorted(GAME_SPECS, key=lambda s: s.title.lower())
+def ranked(standing, specs=GAME_SPECS):
+    """`specs` most-played first, the order every list of games here is in and a
+    server's parse tries them in (scoreboard.by_participation). standing is the
+    server's gather_streaks bundle; None orders them by title."""
+    return sorted(specs, key=lambda s: game_sort_key(s, {}, standing))
 
 
 def _game_option(spec):
@@ -118,17 +121,18 @@ CATALOGS = {
     # (scoreboard.MAX_PLAY_GAMES); the rest are uncapped -- more games always in
     # the rotation than seats makes the rotation exactly them, which the
     # Rotation summary says.
-    **{f.name: Catalog(entries=_games_by_title, option=_game_option, enabled=f.chosen,
+    **{f.name: Catalog(entries=ranked, option=_game_option, enabled=f.chosen,
                        cap=MAX_PLAY_GAMES if f.name == store.PLAY else None)
        for f in store.GAME_FIELDS.values()},
     'commentary_overrides': Catalog(
-        entries=lambda: commentary.TRIGGERS,
+        entries=lambda standing: commentary.TRIGGERS,
         option=lambda t: {'label': t.label, 'value': t.key, 'description': t.describe[:MAX_HINT]},
         enabled=commentary.trigger_enabled),
 }
 
 
 # --- What the panel says under each heading -------------------------------------
+# Each summary is (cfg, standing) -> its lines.
 
 def _channel(channel_id):
     return f'<#{channel_id}>' if channel_id else '*not set*'
@@ -152,16 +156,15 @@ def _switches(section):
     return [f for f in store.section_fields(section) if f.coerce is bool]
 
 
-def _game_list(specs):
-    return ', '.join(f'{s.emoji} {s.title}'
-                     for s in sorted(specs, key=lambda s: s.title.lower()))
+def _game_list(specs, standing):
+    return ', '.join(f'{s.emoji} {s.title}' for s in ranked(standing, specs))
 
 
 def _off_in_basics(consequence):
     return f'Off (switched on under Basics), so {consequence}.'
 
 
-def _summarize_basics(cfg):
+def _summarize_basics(cfg, standing):
     board = cfg[store.BOARD_CHANNEL]
     where = f'Board and scores: {_channel(board)}'
     more = [_channel(c) for c in store.input_channels(cfg) if c != board]
@@ -198,7 +201,7 @@ def _games_counts(cfg):
             f'{len(store.games_with(cfg, store.PLAY))} on /play')
 
 
-def _summarize_games(cfg):
+def _summarize_games(cfg, standing):
     counted = store.counted_games(cfg)
     lines = [_games_counts(cfg)]
     if counted:
@@ -214,37 +217,37 @@ def _summarize_games(cfg):
         lines.append(f'-# {_sentence(reactions)} · {previews}{idle}')
     uncounted = [s for s in GAME_SPECS if s.key not in set(counted)]
     if uncounted:
-        lines.append(f'-# Not counted: {_game_list(uncounted)}')
+        lines.append(f'-# Not counted: {_game_list(uncounted, standing)}')
     return lines
 
 
-def _summarize_schedule(cfg):
+def _summarize_schedule(cfg, standing):
     window = _amount(FIELDS['time_window_hours'], cfg['time_window_hours'])
     return [f"Day starts {cfg['hours_after_midnight']:02d}:00 · board posts "
             f"{store.post_hour(cfg):02d}:00 · results count for {window}"]
 
 
-def _shame_phrase(cfg):
-    """The board's no-show lines. Named for the setting, phrased for the board,
-    where the line itself reads DNF. Says plainly when the setting is moot: the
-    lines only exist on the placement scale, the only one that ranks a player
-    who never turned up."""
-    if not cfg['daily_shame']:
-        return 'no DNF lines'
-    if cfg['scoring'] != SCORING_PLACEMENT:
-        return f"DNF lines on (unused while scoring is {_chosen('scoring', cfg).lower()})"
-    return f'skipped games shown as {POOP_MEDAL} {NO_SHOW_SCORE}'
-
-
-def _summarize_board(cfg):
+def _summarize_board(cfg, standing):
     n = cfg['minimum_players']
-    need = 'any game with a player is on it' if n <= 1 else f'a game needs {n} players'
-    return [f"{_sentence(_shame_phrase(cfg))} · {need}",
-            f"Off-rotation games {cfg['rotation_off_mode']} · {cfg['pin_keep_days']} days "
-            "of boards pinned"]
+    need = 'Any game with a player is on it' if n <= 1 else f'A game needs {n} players'
+    pinned = _amount(FIELDS['pin_keep_days'], cfg['pin_keep_days'])
+    return [f"{need} · off-rotation games {cfg['rotation_off_mode']} · {pinned} of boards pinned"]
 
 
-def _summarize_rotation(cfg):
+def _summarize_channels(cfg, standing):
+    live, leaders = cfg[store.LIVE_CHANNEL], cfg[store.LEADERBOARD_CHANNEL]
+    lines = [f"Live scores {f'in {_channel(live)}' if live else 'off'} · leaderboard "
+             f"{f'in {_channel(leaders)}' if leaders else 'off'}"]
+    # It is drawn from the points of the days on record, which the daily
+    # board's own run writes.
+    if leaders and not cfg['daily_enabled']:
+        lines.append('-# The leaderboard only moves on with the daily board, off under Basics')
+    elif leaders and cfg['scoring'] == SCORING_OFF:
+        lines.append('-# The leaderboard needs points, and scoring is off under Basics')
+    return lines
+
+
+def _summarize_rotation(cfg, standing):
     if not cfg['rotation_enabled']:
         return [_off_in_basics('every counted game scores, every day')]
     by_key = {s.key: s for s in GAME_SPECS}
@@ -273,12 +276,12 @@ def _summarize_rotation(cfg):
                       f"won at {cfg['rotation_promote_players']}+)")
     lines = [shape + (' · announced' if cfg['rotation_announce'] else ' · drawn silently')]
     if fixed:
-        lines.append(f'-# Always in (set under Games): {_game_list(fixed)}')
+        lines.append(f'-# Always in (set under Games): {_game_list(fixed, standing)}')
     tz = ZoneInfo(cfg['timezone'])
     today = store.day_str(reference_date(datetime.now(tz), tz, cfg['hours_after_midnight']))
     todays = [by_key[k] for k in store.current_rotation(cfg, today) or () if k in by_key]
     if todays:
-        lines.append(f"-# Today's games: {_game_list(todays)}")
+        lines.append(f"-# Today's games: {_game_list(todays, standing)}")
     return lines
 
 
@@ -293,7 +296,7 @@ def _crown_phrase(cfg):
     return champion
 
 
-def _summarize_sticky(cfg):
+def _summarize_sticky(cfg, standing):
     if cfg['sticky_enabled']:
         n = cfg['sticky_games']
         shows = [_crown_phrase(cfg)] if cfg['sticky_crown'] else []
@@ -307,7 +310,7 @@ def _summarize_sticky(cfg):
             "under Games)"]
 
 
-def _summarize_commentary(cfg):
+def _summarize_commentary(cfg, standing):
     if not cfg['commentary_enabled']:
         return [_off_in_basics('nothing posts between the boards')]
     on = commentary.enabled_triggers(cfg)
@@ -316,7 +319,8 @@ def _summarize_commentary(cfg):
     keys = {t.key for t in on}
     tuning = []
     if 'midday' in keys:
-        tuning.append(f"midday standings at {cfg['commentary_midday_hour']:02d}:00")
+        every = ' in every game' if cfg['commentary_top_scores'] == 'all' else ''
+        tuning.append(f"top scores{every} at {cfg['commentary_midday_hour']:02d}:00")
     if 'last_call' in keys:
         tuning.append(f"last call {cfg['commentary_last_call_hours']}h before the close"
                       if cfg['commentary_last_call_hours'] else 'no last call (0 hours)')
@@ -340,7 +344,7 @@ class Section:
         key           ConfigField.section of the fields its form edits
         title         the panel's heading, and the form's title
         emoji         marks the heading
-        summary       cfg -> the lines the panel shows under the heading
+        summary       (cfg, standing) -> the lines the panel shows under the heading
         toggles       the label over the form's on/off fields, if it has any
         toggles_hint  the line under that label
         form_title    the form's title, where it differs from `title`
@@ -370,6 +374,7 @@ SECTIONS = (
     Section('games', 'Games', '\U0001F3AE', _summarize_games, pages=True),
     Section('schedule', 'Schedule', '\U0001F550', _summarize_schedule),
     Section('board', 'Board', '\U0001F3C6', _summarize_board),
+    Section('channels', 'Live scores & leaderboard', '\U0001F4FA', _summarize_channels),
     Section('rotation', 'Rotation', '\U0001F504', _summarize_rotation),
     Section('sticky', 'Sticky', '\U0001F4CC', _summarize_sticky),
     Section('commentary', 'Commentary', '\U0001F4AC', _summarize_commentary),
@@ -398,10 +403,11 @@ def go_live_hint(cfg):
     return None
 
 
-def panel(cfg, status=()):
+def panel(cfg, standing, status=()):
     """The panel's Components V2 body: a heading over `status` (what a save
     just did), then every section with its summary and Edit button -- the
-    Basics one highlighted while the server isn't live."""
+    Basics one highlighted while the server isn't live. standing orders the
+    games it names (ranked)."""
     hint = go_live_hint(cfg)
     head = ['### ⚙️ Scoreboard setup', *status] + ([hint] if hint else [])
     children = [{'type': 10, 'content': '\n'.join(head)},     # text display
@@ -412,7 +418,7 @@ def panel(cfg, status=()):
         children.append({
             'type': 9,   # section: text with a button beside it
             'components': [{'type': 10, 'content': '\n'.join(
-                [f'**{s.emoji} {s.title}**', *s.summary(cfg)])}],
+                [f'**{s.emoji} {s.title}**', *s.summary(cfg, standing)])}],
             'accessory': {'type': 2, 'style': 1 if hint and s.key == BASICS else 2, **button},
         })
     return [{'type': 17, 'components': children}]   # container
@@ -448,13 +454,6 @@ def game_for(custom_id):
 
 
 # --- The game pages -------------------------------------------------------------
-
-def ranked(standing):
-    """Every game, most-played first -- the order its parse tries them in
-    (scoreboard.by_participation) -- from that gather_streaks bundle; None
-    orders them by title."""
-    return sorted(GAME_SPECS, key=lambda s: game_sort_key(s, {}, standing))
-
 
 def _paged(specs):
     """`specs` shared evenly over as few pages as hold GAMES_PER_PAGE each:
@@ -630,14 +629,14 @@ def _channel_input(field, cfg):
     return [_label(field.label, field.describe, select)]
 
 
-def _catalog_inputs(field, cfg):
+def _catalog_inputs(field, cfg, standing):
     """One multi-select, or as few as hold every entry when they outnumber
     MAX_SELECT_OPTIONS, the entries shared out evenly between them: 26 games
     make two menus of 13, not one of 25 and one of 1. A lone menu holds a
     capped catalog to its cap by itself; menus split across a form can't see
     each other's ticks, so _read_catalog re-checks the cap on every submit."""
     catalog = CATALOGS[field.name]
-    entries = list(catalog.entries())
+    entries = list(catalog.entries(standing))
     n = len(entries)
     count = -(-n // MAX_SELECT_OPTIONS)   # menus needed, rounded up
     chunks = [entries[n * i // count:n * (i + 1) // count] for i in range(count)]
@@ -684,12 +683,12 @@ def _text_input(field, current):
         'max_length': longest if field.coerce is int else 64})]
 
 
-def _inputs(field, cfg):
+def _inputs(field, cfg, standing):
     """The Label(s) one field that isn't on/off takes up on its form."""
     if field.name in store.CHANNEL_FIELDS:
         return _channel_input(field, cfg)
     if field.name in CATALOGS:
-        return _catalog_inputs(field, cfg)
+        return _catalog_inputs(field, cfg, standing)
     current = _shown(cfg)[field.name]
     if field.choices:
         return _choice_input(field, current)
@@ -707,7 +706,7 @@ def _toggles(section, fields, cfg):
         'min_values': 0, 'max_values': len(options), 'required': False})
 
 
-def form_fields(key, cfg):
+def form_fields(key, cfg, standing):
     """The section's form, field by field in declaration order. The on/off
     fields share one checkbox group, placed where the first of them is
     declared."""
@@ -717,19 +716,20 @@ def form_fields(key, cfg):
     components = []
     for f in fields:
         if f.coerce is not bool:
-            components += _inputs(f, cfg)
+            components += _inputs(f, cfg, standing)
         elif f is switches[0]:
             components.append(_toggles(section, switches, cfg))
     return components
 
 
-def form(key, cfg):
+def form(key, cfg, standing):
     """MODAL (interaction response type 9): the section's form, filled in
-    with what the server has now."""
+    with what the server has now. standing orders the games in its menus
+    (ranked)."""
     section = FORMS[key]
     return {'type': 9, 'data': {'custom_id': FORM_PREFIX + key,
                                 'title': section.form_title or section.title,
-                                'components': form_fields(key, cfg)}}
+                                'components': form_fields(key, cfg, standing)}}
 
 
 # --- Reading a submitted form ---------------------------------------------------
@@ -869,6 +869,12 @@ def status_lines(cfg, updates, problems):
     if updates.get('daily_enabled') is False:
         notes.append('No daily posts while the board is off, and the sticky drops its '
                      'Yesterday link.')
+    if updates.get(store.LIVE_CHANNEL):
+        notes.append("Live scores show up within a minute, or with the day's first result.")
+    if updates.get(store.LEADERBOARD_CHANNEL) and after['last_finalized_day']:
+        notes.append('The leaderboard goes up within the hour.')
+    elif updates.get(store.LEADERBOARD_CHANNEL):
+        notes.append('The leaderboard goes up after the first daily board.')
     if updates.get('reactions_enabled'):
         notes.append('Reactions need **Add Reactions** in the scores channels. Most servers '
                      "give it to everyone; where yours doesn't, grant it to the bot's role.")
@@ -941,13 +947,13 @@ def check_limits(cfg=None):
     problems = [f'{f.name}: section {f.section!r} has no form' for f in store.CONFIG_FIELDS
                 if f.section and f.section not in FORMS]
     for s in FORMS.values():
-        problems += _form_problems(s.key, s.form_title or s.title, form_fields(s.key, cfg))
+        problems += _form_problems(s.key, s.form_title or s.title, form_fields(s.key, cfg, None))
     for spec in GAME_SPECS:
         data = game_form(spec, cfg)['data']
         problems += _form_problems(spec.key, data['title'], data['components'])
     # With a long stand-in for the status lines a save puts over the rest.
     status = ['x' * 300]
-    problems += _message_problems('panel', panel(cfg, status))
+    problems += _message_problems('panel', panel(cfg, None, status))
     for number in range(1, len(_paged(GAME_SPECS)) + 1):
         problems += _message_problems(f'games page {number}',
                                       games_page(cfg, None, number, status))

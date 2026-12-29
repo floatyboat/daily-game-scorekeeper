@@ -17,16 +17,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from paths import DATA, SRC
-
-sys.path.insert(0, SRC)
-
-import store  # noqa: E402
-from game_parser import (WORDLE_BOT_ID, build_games, compute_puzzle_numbers,  # noqa: E402
+from paths import DATA
+import store
+from game_parser import (WORDLE_BOT_ID, build_games, compute_puzzle_numbers,
                          make_timestamp_checker, match_message)
-from scoreboard import (DISCORD_API_BASE, make_session, reference_date,  # noqa: E402
-                        snowflake_at)
-from server_year import YEAR  # noqa: E402
+from scoreboard import DISCORD_API_BASE, make_session, reference_date, snowflake_at
+from server_year import YEAR
 
 
 class ReadOnly:

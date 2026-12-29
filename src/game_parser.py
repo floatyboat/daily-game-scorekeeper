@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from dateutil import parser as dateutil_parser
 from collections import defaultdict, Counter, namedtuple
 from dataclasses import dataclass
+from typing import NamedTuple
 
 # Accent color constants (Discord integer colors) for the scoreboard containers.
 # The accent is a container's left bar; it costs nothing against the component
@@ -15,7 +16,7 @@ SCORES_COLOR = 3003583        # teal  #2DD4BF
 OTHER_GAMES_COLOR = 10395294  # gray  #9E9E9E
 
 # Wordle's guess limit. Shared by the Wordle game spec and the standalone
-# bot-image grid parser (_parse_single_grid), so it stays a module constant.
+# bot-image grid parser (_read_grid), so it stays a module constant.
 DEFAULT_WORDLE_TOTAL = 6
 
 
@@ -83,6 +84,7 @@ _WORDLE_GREEN = (83, 141, 78)
 _WORDLE_YELLOW = (181, 159, 59)
 _WORDLE_GRAY = (58, 58, 60)
 _WORDLE_EMPTY = (18, 18, 19)
+_WORDLE_SQUARES = {'green': '🟩', 'yellow': '🟨', 'gray': '⬛'}
 
 
 def _color_distance(c1, c2):
@@ -246,35 +248,27 @@ def _detect_grids(img):
     return grids
 
 
-def _parse_single_grid(img, grid_x, grid_y, cell_size, pitch_x, pitch_y):
-    """Read a single 5x6 Wordle grid.
-
-    Returns:
-        int 1..6: solved in that many guesses
-        7: X/6 (6 rows filled, last row not all green)
-        -1: in progress (some rows filled, not solved, fewer than 6)
-        None: empty (no rows filled)
-    """
-    filled_rows = 0
-    last_row_all_green = False
-    for row in range(6):
-        cy = grid_y + row * pitch_y + cell_size // 2
-        row_colors = [
-            _classify_cell(img.getpixel((grid_x + col * pitch_x + cell_size // 2, cy)))
-            for col in range(5)
-        ]
-        if all(c == 'empty' for c in row_colors):
+def _read_grid(img, grid):
+    """The filled rows of one 5x6 Wordle grid, in the squares a typed share
+    would have."""
+    rows = []
+    for row in range(DEFAULT_WORDLE_TOTAL):
+        y = grid['grid_y'] + row * grid['pitch_y'] + grid['cell_size'] // 2
+        cells = [_classify_cell(img.getpixel(
+                     (grid['grid_x'] + col * grid['pitch_x'] + grid['cell_size'] // 2, y)))
+                 for col in range(5)]
+        if all(c == 'empty' for c in cells):
             break
-        filled_rows += 1
-        last_row_all_green = all(c == 'green' for c in row_colors)
+        rows.append(''.join(_WORDLE_SQUARES.get(c, '⬛') for c in cells))
+    return rows
 
-    if filled_rows == 0:
-        return None
-    if last_row_all_green:
-        return filled_rows
-    if filled_rows == 6:
-        return DEFAULT_WORDLE_TOTAL + 1  # X/6
-    return -1  # in progress
+
+def _grid_score(rows):
+    """What a grid's rows score: 1..6, 7 for X/6, or None for a game nobody has
+    started or finished."""
+    if rows and rows[-1] == '🟩' * 5:
+        return len(rows)
+    return DEFAULT_WORDLE_TOTAL + 1 if len(rows) == DEFAULT_WORDLE_TOTAL else None
 
 
 def _avatar_ahash(img_crop):
@@ -305,7 +299,7 @@ def _hamming(a, b):
     return bin(a ^ b).count('1')
 
 
-def _match_avatar(img, grid, candidate_hashes, max_distance=18, margin=4):
+def _match_avatar(img, grid, candidate_hashes, max_distance=12, margin=4):
     """Crop the avatar at grid position, compare against candidate hashes.
 
     candidate_hashes maps user_id -> one hash or several, because a member can
@@ -314,9 +308,12 @@ def _match_avatar(img, grid, candidate_hashes, max_distance=18, margin=4):
     closest picture, so `margin` below always compares two *different people*
     rather than two pictures of the same one.
 
-    Returns matched user_id or None. Requires the best match to beat the
-    second-best by at least `margin` bits to guard against default-avatar
-    look-alikes.
+    Returns matched user_id or None. Over two months of images from a server
+    of about 20 players, a player's own picture came within 9 of 64 bits and
+    nobody else's closer than 16, so max_distance sits between the two. The
+    best match also has to beat the second-best by at least `margin` bits,
+    which keeps two look-alikes (one initial shared by two people, say) from
+    being guessed at.
     """
     if not candidate_hashes:
         return None
@@ -350,36 +347,26 @@ def _match_avatar(img, grid, candidate_hashes, max_distance=18, margin=4):
 def parse_wordle_image(image_bytes, candidate_hashes=None):
     """Parse a Wordle bot preview image.
 
-    Returns a list of (user_id_or_None, score) pairs for every finished grid we
-    could attribute. For single-player images, yields [(None, score)] and the
-    caller assigns the user from message metadata. For multi-player images,
-    yields one entry per grid that we matched to a candidate user. Unfinished
-    grids and unmatchable grids are dropped.
+    Returns a (user_id_or_None, score, squares) for every finished grid we
+    could attribute. For single-player images the user is None and the caller
+    assigns it from message metadata. For multi-player images there is one per
+    grid that we matched to a candidate user. Unfinished grids and unmatchable
+    grids are dropped.
     """
     from PIL import Image
     import io
 
     img = Image.open(io.BytesIO(image_bytes)).convert('RGB')
     grids = _detect_grids(img)
-    if not grids:
-        return []
-
     results = []
-    if len(grids) == 1:
-        g = grids[0]
-        score = _parse_single_grid(img, g['grid_x'], g['grid_y'], g['cell_size'], g['pitch_x'], g['pitch_y'])
-        if score is not None and score != -1:
-            results.append((None, score))
-        return results
-
-    for g in grids:
-        score = _parse_single_grid(img, g['grid_x'], g['grid_y'], g['cell_size'], g['pitch_x'], g['pitch_y'])
-        if score is None or score == -1:
+    for grid in grids:
+        rows = _read_grid(img, grid)
+        score = _grid_score(rows)
+        if score is None:
             continue
-        uid = _match_avatar(img, g, candidate_hashes)
-        if uid is None:
-            continue
-        results.append((uid, score))
+        uid = _match_avatar(img, grid, candidate_hashes) if len(grids) > 1 else None
+        if uid or len(grids) == 1:
+            results.append((uid, score, '\n'.join(rows)))
     return results
 
 
@@ -423,7 +410,7 @@ _wordle_result_cache = {}
 def parse_wordle_attachment(attachment, candidate_hashes=None):
     """Download and parse a Wordle bot image attachment.
 
-    Returns list of (user_id_or_None, score) pairs; empty list on skip/failure.
+    Returns parse_wordle_image's list, or an empty one on skip/failure.
     Skips recap images (streak summaries) — those use "solved" in their
     description rather than "finished"/"unfinished".
     """
@@ -1692,13 +1679,21 @@ def build_games(puzzle_numbers, keys=None):
     return games
 
 
+class Entry(NamedTuple):
+    """One result found in a message."""
+    game: str
+    score: object
+    metadata: dict      # what else the share tells about the day's puzzle
+    uid: str            # whose it is, for a grid matched by its avatar; else None
+    share: str          # the text it was read from, or the squares of a picture
+
+
 def match_message(msg, games, timestamp_checker, avatar_hashes=None):
     """Run a single message through all games, including Wordle bot image parsing.
 
-    Returns a list of (game_key, score, metadata, user_id_override) tuples.
-    user_id_override is None for everything except multi-player Wordle bot images,
-    where each entry is attributed to the user matched by avatar. Returns [] if no
-    match. The first game whose pattern matches and yields a non-None score wins,
+    Returns a list of Entry, more than one only for a multi-player Wordle bot
+    image, where each is attributed to the user matched by avatar. Returns [] if
+    no match. The first game whose pattern matches and yields a non-None score wins,
     trying `games` in order (a server's most-played first; see GAME_SPECS).
     """
     content = msg['content']
@@ -1715,16 +1710,16 @@ def match_message(msg, games, timestamp_checker, avatar_hashes=None):
             # Pattern matched but no usable score (e.g. pips with no time); let
             # other games try this message.
             continue
-        return [(game.key, score, metadata, None)]
+        return [Entry(game.key, score, metadata, None, content)]
 
     # Wordle bot image parsing -- a separate input path (bot attachments, not text).
     if (msg['author']['id'] == WORDLE_BOT_ID
             and msg.get('attachments')
             and timestamp_checker(timestamp)):
         for attachment in msg['attachments']:
-            pairs = parse_wordle_attachment(attachment, avatar_hashes)
-            if pairs:
-                return [('wordle', score, {}, uid) for uid, score in pairs]
+            grids = parse_wordle_attachment(attachment, avatar_hashes)
+            if grids:
+                return [Entry('wordle', score, {}, uid, squares) for uid, score, squares in grids]
 
     return []
 
@@ -1777,12 +1772,13 @@ def score_sort_key(metric, score):
 
 
 BOARD_HEADING_EMOJI = '\U0001F9EE'
+BOARD_TITLE = 'Daily Game Scoreboard'
 
 
 def board_heading(title, reference_date=None):
-    """The heading line every board opens with. Without a date it is the
-    prefix scoreboard.is_commentary_board matches for the midday board, so
-    the two can't drift."""
+    """The heading line every text board opens with. Without a date it is the
+    prefix scoreboard.is_scoreboard_message knows a daily board by, so the two
+    can't drift."""
     head = f'### {BOARD_HEADING_EMOJI} {title}'
     if reference_date is None:
         return head
@@ -1843,12 +1839,8 @@ MEDALS = ('\U0001F451', '\U0001F948', '\U0001F949')
 # also gives whoever leads the day in progress: under today's counts a crown
 # would read as today's leader, not the last board's winner.
 CHAMPION_EMOJI = '\U0001F3C6'
-# What a line takes instead of a medal when it earned no place: a failed
-# result (is_poop), and -- on the placement scale, where the day's turnout is
-# what first place is worth -- a player the scale already ranked last for not
-# turning up at all. NO_SHOW_SCORE is that line's score, since there isn't one.
+# What a failed result (is_poop) takes instead of a medal: it earned no place.
 POOP_MEDAL = '\U0001F4A9'
-NO_SHOW_SCORE = 'DNF'
 # The podium a reaction marks. A set of its own, so the board keeps its crown
 # while a reaction reads as the medals it sits beside: silver and bronze are
 # the same characters either way, and only first place differs.
@@ -2130,39 +2122,28 @@ def compute_points(results, games, minimum_players=1, first_place_points=None):
     return dict(points)
 
 
-def rotation_players(results, games, minimum_players=1):
-    """Everyone who turned out across `games` -- the day's player pool.
+def rotation_points_base(results, games, minimum_players=1):
+    """What first place is worth on a rotation day: how many players turned out
+    across `games`. A 4-player day pays 4 for first in its 2-player game just
+    as it does in its 4-player one.
 
-    Pass the rotation's games: the pool is what the placement scale is built
-    on, so a win rides on everyone who showed up anywhere in the rotation
-    rather than on the turnout of the one game being scored.
+    Pass the rotation's games: a win rides on everyone who showed up anywhere
+    in the rotation rather than on the turnout of the one game being scored.
 
-    Games below minimum_players score nobody, so their players are not in the
-    pool either -- the same games the board leaves off. That also keeps the
-    pool at least as big as any scoring game's field, so no place can fall
-    below 1 point.
+    Games below minimum_players score nobody, so their players don't count here
+    either -- the same games the board leaves off. That also keeps the number
+    at least as big as any scoring game's field, so no place can fall below 1
+    point.
 
     Poops count. A failed result is participation, the same way it already
     counts in the per-game field it pads out (and in swap-mode earn-in).
-
-    The set, not just its size, because the board spends both: the count is
-    what first place is worth (rotation_points_base), and the members are who
-    a game's no-show lines name (_format_game_players). One definition, so the
-    players the scale counts are exactly the players it draws.
     """
     players = set()
     for game in games:
         scores = results.get(game.key) or {}
         if len(scores) >= minimum_players:
             players.update(scores)
-    return players
-
-
-def rotation_points_base(results, games, minimum_players=1):
-    """What first place is worth on a rotation day: how many players it drew.
-    A 4-player day pays 4 for first in its 2-player game just as it does in
-    its 4-player one. See rotation_players for who is counted."""
-    return len(rotation_players(results, games, minimum_players))
+    return len(players)
 
 
 def points_per_game(results, games, minimum_players=1, rotation=None,
@@ -2342,21 +2323,10 @@ def format_travle_score(score):
 
 
 def _format_game_players(game_scores, metric, total, names=None,
-                         mention_limit=None, show_totals=True, absent=()):
+                         mention_limit=None, show_totals=True):
     """Format ranked player lines for a single game.
 
     Returns a markdown string with medal emojis, player mentions, and scores.
-
-    absent is the day's other players (rotation_players minus this game's),
-    drawn in below the ranked lines as one poop line. They belong to the
-    placement scale alone, where first place is worth the day's whole turnout:
-    a player who skipped this game has already been ranked under everyone in
-    it, and until they are on the board a 2-player game paying 5 for first
-    reads as arbitrary. They hold the place after the last real result, which
-    is what the mention ladder reduces them by; they earn nothing, extend
-    nothing, and move nobody's points, since the places above them are
-    unchanged by who sits below. Empty on every other scale, and on a live
-    board, where a player hasn't played YET.
 
     show_totals=False is the scoreboard's first text-budget reduction (see
     _REDUCTIONS): scores drop the "/N" they are out of. Only the scale goes --
@@ -2376,16 +2346,6 @@ def _format_game_players(game_scores, metric, total, names=None,
         if mention_limit is not None and rank > mention_limit and name:
             return _plain_name(name)
         return f'<@{uid}>'
-
-    def no_show_line():
-        """The `absent` players as one line, or '' when there are none. Their
-        place is the one after the field they sat out, so a game with a full
-        turnout renders exactly as it always has."""
-        if not absent:
-            return ''
-        rank = len(game_scores) + 1
-        players_str = ' '.join(mention(uid, rank) for uid in absent)
-        return f'{POOP_MEDAL} {players_str}: {NO_SHOW_SCORE}\n'
 
     # The "/N" every score with a maximum carries, and the one place the
     # show_totals rung is spent. Games with total=0 -- an open scale -- never
@@ -2425,7 +2385,7 @@ def _format_game_players(game_scores, metric, total, names=None,
                 lines += f'{medal}{players_str}: {weighted}\n'
             prev_val = score_tuple
             i = j
-        return lines + no_show_line()
+        return lines
 
     players = sorted(game_scores.items(), key=lambda x: score_sort_key(metric, x[1]))
     # Ties by the ranking rule, exactly as compute_points groups them.
@@ -2501,7 +2461,7 @@ def _format_game_players(game_scores, metric, total, names=None,
 
         i = j
 
-    return lines + no_show_line()
+    return lines
 
 
 def _puzzle_label(puzzle, reference_date):
@@ -2607,15 +2567,16 @@ def _server_streak_line(streaks):
     is the scarcer of the two caps on a game-heavy board.
 
     This is the only streak on the board that isn't per-game, and it is the
-    server's, not a player's: personal streaks live on /stats, so a fire emoji
-    on the board always means "this server", never "you".
+    server's, not a player's: only the picture has room to say whose each of
+    theirs is, so a fire emoji here always means "this server", never "you".
     """
     n = (streaks or {}).get('server', 0)
     return f"\n\U0001F525 **{n}-day streak**" if shown_streak(n) else ''
 
 
-def _streak_break_lines(streaks, games_by_key):
-    """One line per game streak that ended on the displayed day.
+def _streak_break_lines(results, streaks, games_by_key):
+    """One line per game streak that ended on the displayed day, in the
+    app-wide order.
 
     Rendered at the foot of the off-rotation games where that container exists
     (see _render_scoreboard) and at the foot of the scores otherwise: either way
@@ -2624,12 +2585,11 @@ def _streak_break_lines(streaks, games_by_key):
     """
     if not streaks:
         return []
-    lines = []
-    for key, ended in sorted(streaks['broken'].items(), key=lambda kv: (-kv[1], kv[0])):
-        game = games_by_key.get(key)
-        if game and shown_streak(ended):
-            lines.append(f"\U0001F494 {game.title} streak ended at {ended}")
-    return lines
+    broken = streaks['broken']
+    ended = [games_by_key[key] for key, n in broken.items()
+             if key in games_by_key and shown_streak(n)]
+    ended.sort(key=lambda g: game_sort_key(g, results, streaks))
+    return [f"\U0001F494 {g.title} streak ended at {broken[g.key]}" for g in ended]
 
 
 # Discord's two caps on a single Components-V2 message, both measured against
@@ -2677,11 +2637,11 @@ def over_budget(components):
 
 # How a board is rendered. The full style is what every board has always used;
 # the ladder below relaxes one field at a time when a cap is exceeded.
-_Style = namedtuple('_Style', 'separators merge_games no_shows totals '
-                              'mention_limit urls puzzle_labels game_streaks')
-_FULL_STYLE = _Style(separators=True, merge_games=False, no_shows=True,
-                     totals=True, mention_limit=None, urls=True,
-                     puzzle_labels=True, game_streaks=True)
+_Style = namedtuple('_Style', 'separators merge_games totals mention_limit '
+                              'urls puzzle_labels game_streaks')
+_FULL_STYLE = _Style(separators=True, merge_games=False, totals=True,
+                     mention_limit=None, urls=True, puzzle_labels=True,
+                     game_streaks=True)
 
 # (field, relaxed value, the cap it relieves), least-lossy first.
 #
@@ -2691,19 +2651,15 @@ _FULL_STYLE = _Style(separators=True, merge_games=False, no_shows=True,
 # untouched. So each reduction is applied only when its own cap is the one over
 # budget -- a text-heavy board keeps its separators, and a game-heavy one keeps
 # every mention. Ordered so the board gives up decoration before it gives up
-# information: dividers, then per-game structure, then the no-show lines, then
-# the scale each score is out of, then pings below the podium, then links and
-# the puzzle numbers beside them (the board's date already says which puzzle
-# each game's was), then the last pings, and only at the end the streaks --
-# the server line, the per-game fire suffixes and the "streak ended" callouts,
-# which are the one thing on the board a player cannot read off their own
-# line. No rung drops a game or a RESULT, so the board stays complete however
-# far down the ladder it goes -- a board that silently omits a game is
-# indistinguishable from one an admin turned off. The no-show lines are the
-# one exception, and go first among the text rungs precisely because they are
-# the exception: they restate a ranking the points summary already reflects, so
-# a board under pressure loses nothing that was actually played by dropping
-# them.
+# information: dividers, then per-game structure, then the scale each score is
+# out of, then pings below the podium, then links and the puzzle numbers beside
+# them (the board's date already says which puzzle each game's was), then the
+# last pings, and only at the end the streaks -- the server line, the per-game
+# fire suffixes and the "streak ended" callouts, which are the one thing on the
+# board a player cannot read off their own line. No rung drops a game or a
+# result, so the board stays complete however far down the ladder it goes -- a
+# board that silently omits a game is indistinguishable from one an admin
+# turned off.
 #
 # Past the last rung the text is irreducible: a line is down to a name, a score
 # and a newline, and 4000 characters holds around 200-230 of those however the
@@ -2714,7 +2670,6 @@ _FULL_STYLE = _Style(separators=True, merge_games=False, no_shows=True,
 _REDUCTIONS = (
     ('separators', False, 'components'),
     ('merge_games', True, 'components'),
-    ('no_shows', False, 'text'),
     ('totals', False, 'text'),
     ('mention_limit', PODIUM, 'text'),
     ('urls', False, 'text'),
@@ -2724,25 +2679,27 @@ _REDUCTIONS = (
 )
 
 
-def format_scoreboard_components(results, reference_date, puzzle_numbers, title="Daily Game Scoreboard", minimum_players=1, streaks=None, counted=None, rotation=None, rotation_off='shown', names=None, scoring=SCORING_PLACEMENT, standings_only=False, live=False, no_shows=True):
-    """Format the scoreboard as Discord Components V2, within Discord's caps.
+def format_scoreboard_components(results, reference_date, puzzle_numbers, title=BOARD_TITLE,
+                                 minimum_players=1, streaks=None, counted=None, rotation=None,
+                                 rotation_off='shown', names=None, scoring=SCORING_PLACEMENT,
+                                 live=False):
+    """Format the scoreboard as Discord Components V2, within Discord's caps:
+    the board in words, for a day with nothing on it to draw, or when its
+    picture (boards.py) can't be drawn or sent.
 
     Renders the full board, measures it, and if it breaks either cap re-renders
     with the next reduction from _REDUCTIONS that relieves the cap it actually
     broke, until it fits. Rendering is pure local string work, so a board is
     measured before anything is sent and the post is never the thing that finds
-    out it was too big. A board that fits -- every board today does -- takes the
-    first pass and is byte-identical to what this produced before the ladder
-    existed.
+    out it was too big.
 
     names ({user_id: display name}) feeds the podium_only reduction; without it
     that rung is a no-op and the ladder falls through to dropping URLs.
 
     streaks is an optional gather_streaks() bundle; it adds the server-wide
     streak line under the heading, per-game fire suffixes on title lines, and
-    "streak ended" callouts. Every one of those is a SERVER number -- a
-    player's own streaks are /stats, not the board, so nothing here is per-
-    player and no score line carries a marker. None renders exactly the
+    "streak ended" callouts. Every one of those is the server's: only the
+    picture has room for the players' own. None renders exactly the
     streak-less board. counted is the guild's counted games
     (store.counted_games), the ones its results were parsed for; None renders
     every game.
@@ -2751,35 +2708,17 @@ def format_scoreboard_components(results, reference_date, puzzle_numbers, title=
     board. Scored games keep the points summary and the scores section to
     themselves, under a "Scored Games" heading; off-rotation games that were
     played render below them as a separate "Other Games" zero-point section -- unless
-    rotation_off is 'hidden', which drops that section and nothing else. This
-    board is the only surface the setting touches. Both headings appear only on
-    a rotation board: without one there is no split to label.
+    rotation_off is 'hidden', which drops that section and nothing else. Both
+    headings appear only on a rotation board: without one there is no split to
+    label.
 
     scoring is the server's points scale (SCORING_*, see points_per_game). It
-    shapes the points summary, which `off` drops entirely, and on `placement`
-    it also fills each scored game out to the day's full field: the players who
-    sat that game out are drawn in below it as poops, because that is where the
-    scale already ranked them (see _format_game_players). Only on a closed
-    board -- see `live`.
+    shapes the points summary, which `off` drops entirely.
 
-    no_shows is the server's switch over that last part (DNF lines in /setup,
-    the guild's `daily_shame`), on by default. False renders the scored games at the
-    turnout they actually drew. It is presentation only: the same scale pays
-    the same points either way, since who sits below a place cannot change it.
-
-    standings_only keeps the header container -- heading, server streak, points
-    summary -- and drops every games section below it, which is the midday
-    board (commentary.render_midday): the standings are the whole message
-    there, and the per-game breakdown is a tap away on the sticky. It makes
-    `rotation_off` moot, since neither games section renders either way.
-
-    live marks a board whose day is still open (the Scores button, the midday
-    standings, a days_back=0 preview) rather than the closed day the posted
-    board scores. It decides two things, both of them about what the board is
-    entitled to claim. The empty board (empty_board_lines) says "nobody has
-    played yet" on one and "nobody played" on the other; and only a closed
-    board draws the placement scale's no-shows, since a player missing from a
-    game at noon may simply not have got to it.
+    live marks a board whose day is still open (the Scores button, a
+    days_back=0 preview) rather than the closed day the posted board scores:
+    an empty one (empty_board_lines) says "nobody has played yet" rather than
+    "nobody played".
 
     Returns a list[dict] suitable for the 'components' field in a Discord message.
     """
@@ -2788,7 +2727,7 @@ def format_scoreboard_components(results, reference_date, puzzle_numbers, title=
         components = _render_scoreboard(
             results, reference_date, puzzle_numbers, title, minimum_players,
             streaks, counted, rotation, rotation_off, names, style,
-            scoring, standings_only, live, no_shows)
+            scoring, live)
         over = over_budget(components)
         if not over:
             return components
@@ -2812,8 +2751,8 @@ def format_scoreboard_components(results, reference_date, puzzle_numbers, title=
 # --- The empty board ---------------------------------------------------------
 # A day with nothing on it used to get "No results found!" and nothing else,
 # on two surfaces that don't mean the same thing by it: a live view (the Scores
-# button, the midday standings, a days_back=0 preview) is a day still open,
-# where nobody has played YET, and the posted board is a day that is over.
+# button, a days_back=0 preview) is a day still open, where nobody has played
+# YET, and the posted board is a day that is over.
 # The live view draws its headline from a small pool by the date, so a run of
 # quiet days doesn't read like a stuck record, and closes on a subtext line
 # naming the next thing the reader can do about it. The posted board only says
@@ -2844,8 +2783,8 @@ def empty_board_lines(reference_date, games, rotation, streaks, live):
     them -- a broken streak is news about the day, and the closing line is
     what to do about the next one, so it reads last.
 
-    live is "the day this board covers is still open" -- the Scores button and
-    the midday standings, against the closed day the posted board scores. It
+    live is "the day this board covers is still open" -- the Scores button,
+    against the closed day the posted board scores. It
     decides every line here: an open day is told that nobody has played yet,
     what it has to play and how to get on the board, and a closed one only
     that it had no results: there is nothing left to do about a day that is
@@ -2892,8 +2831,7 @@ def empty_board_lines(reference_date, games, rotation, streaks, live):
 
 def _render_scoreboard(results, reference_date, puzzle_numbers, title,
                        minimum_players, streaks, counted, rotation,
-                       rotation_off, names, style, scoring=SCORING_PLACEMENT,
-                       standings_only=False, live=False, no_shows=True):
+                       rotation_off, names, style, scoring, live):
     """One pass of the board at a given style. See format_scoreboard_components."""
     games = build_games(puzzle_numbers, counted)
     rot = set(rotation) if rotation is not None else None
@@ -2904,7 +2842,7 @@ def _render_scoreboard(results, reference_date, puzzle_numbers, title,
     if style.game_streaks:
         header_text += _server_streak_line(streaks)
     header_children = [{"type": 10, "content": header_text}]
-    break_lines = (_streak_break_lines(streaks, {g.key: g for g in games})
+    break_lines = (_streak_break_lines(results, streaks, {g.key: g for g in games})
                    if style.game_streaks else [])
     break_child = ([{"type": 10, "content": "\n".join(break_lines)}]
                    if break_lines else [])
@@ -2932,16 +2870,7 @@ def _render_scoreboard(results, reference_date, puzzle_numbers, title,
     if points_section:
         header_children.append({"type": 10, "content": points_section.rstrip('\n')})
     accent = HEADER_COLOR if points_section or scoring == SCORING_OFF else OTHER_GAMES_COLOR
-    if standings_only and break_child:
-        # No games section to sit under, so the callouts ride in the header
-        # rather than being lost -- the same fallback the no-results board uses.
-        header_children += break_child
     components.append({"type": 17, "accent_color": accent, "components": header_children})
-
-    # Standings-only stops here: no scores container, no off-rotation container,
-    # and none of the sorting that feeds them.
-    if standings_only:
-        return components
 
     # Canonical app-wide ordering, same as the /play list
     games.sort(key=lambda g: game_sort_key(g, results, streaks))
@@ -2952,27 +2881,6 @@ def _render_scoreboard(results, reference_date, puzzle_numbers, title,
 
     game_streaks = streaks['games'] if streaks and style.game_streaks else {}
 
-    # Who the placement scale ranked without a result to show. The pool is the
-    # one the scale is built on -- rotation_players over the games it scores --
-    # so first place being worth five is explained by the five names the board
-    # now carries, rather than left to be inferred from a two-player game.
-    #
-    # Closed boards only. On a live one a missing player hasn't played YET, and
-    # a poop that disappears when they do is a scolding the day hadn't earned.
-    # The other two scales never rank an absent player at all: per_game pays
-    # for who you beat in the game itself, and off pays nothing. Past all that
-    # a server can simply not want them (`no_shows`, DNF lines in /setup), and
-    # style.no_shows is the text-budget ladder's own rung.
-    scored = games if rot is None else [g for g in games if g.key in rot]
-    pool = (rotation_players(results, scored, minimum_players)
-            if no_shows and style.no_shows and scoring == SCORING_PLACEMENT
-            and not live else set())
-    # Off-rotation games keep the per-game scale for their frozen points
-    # (points_per_game), so the day's pool is not the field they belong to.
-    absent_by_game = {g.key: sorted(pool - set(results[g.key]),
-                                    key=lambda uid: (names or {}).get(uid) or uid)
-                      for g in qualified} if pool else {}
-
     def game_text(game):
         titled = f"[{game.title}]({game.url})" if style.urls else game.title
         label = f" {_puzzle_label(game.puzzle, reference_date)}" if style.puzzle_labels else ''
@@ -2982,8 +2890,7 @@ def _render_scoreboard(results, reference_date, puzzle_numbers, title,
             score_text += f" \U0001F525{streak}"
         return score_text + "\n" + _format_game_players(
             results[game.key], game.metric, game.total, names,
-            style.mention_limit, show_totals=style.totals,
-            absent=absent_by_game.get(game.key, ())).rstrip('\n')
+            style.mention_limit, show_totals=style.totals).rstrip('\n')
 
     def game_sections(game_list):
         # Merging folds every game into one Text Display: the games read the

@@ -1,0 +1,144 @@
+"""One server's day, read once a pass for everything the pass makes of it: the
+results in its scores channels, the streaks the table holds behind them, and who
+everybody is.
+"""
+from dataclasses import dataclass, replace
+from datetime import datetime
+from functools import cached_property
+from typing import Callable
+from zoneinfo import ZoneInfo
+
+import store
+from boards import Board
+from game_parser import (
+    BOARD_TITLE, build_games, format_scoreboard_components, make_timestamp_checker, points_per_game,
+)
+from history import build_day
+from people import Roster, build_avatar_pool
+from scoreboard import (
+    Parse, gather_players_streaks, gather_streaks, parse_results, player_aggs_loader,
+)
+
+
+@dataclass
+class ServerDay:
+    """What a pass knows about one scoring day, each part worked out when it is
+    first asked for."""
+    cfg: dict
+    date: datetime          # naive midnight of the scoring day (scoreboard.reference_date)
+    messages: list          # what it was read out of, newest first
+    parse: Parse
+    roster: Roster
+    player_aggs: Callable   # uid -> their own aggregates (scoreboard.player_aggs_loader)
+
+    @cached_property
+    def day(self):
+        return store.day_str(self.date)
+
+    @property
+    def results(self):
+        """{game key: {uid: score}}."""
+        return self.parse.results
+
+    @cached_property
+    def games(self):
+        """Every game the server counts, built for this day."""
+        return build_games(self.parse.puzzle_numbers, store.counted_games(self.cfg))
+
+    @cached_property
+    def rotation(self):
+        """The games that score today, or None when all of them do."""
+        return store.current_rotation(self.cfg, self.day)
+
+    @cached_property
+    def streaks(self):
+        """The server's own streaks and turnout (scoreboard.gather_streaks)."""
+        return gather_streaks(self.cfg['guild_id'], self.date, self.results, self.games,
+                              self.cfg['minimum_players'])
+
+    @cached_property
+    def points(self):
+        """{game key: {uid: points}} on the server's scale."""
+        return points_per_game(self.results, self.games, self.cfg['minimum_players'],
+                               self.rotation, self.cfg['scoring'])
+
+    @cached_property
+    def item(self):
+        """The day as the archive keeps one (store.day_data)."""
+        return store.day_data(self.day, self.results, self.points, self.parse.puzzle_numbers,
+                              self.rotation, self.cfg['scoring'])
+
+    @cached_property
+    def history(self):
+        """The day as a history.Day, just as it will read once it is archived,
+        and with when each result came in and the text it came in as well."""
+        day = build_day(self.item)
+        for post in self.parse.posts:
+            result = day.games[post.game][post.uid]
+            result.posted = datetime.fromisoformat(post.msg['timestamp'])
+            result.share = post.share
+        return day
+
+    def board(self, closed=False, players_streaks=True):
+        """The day as its pictures are drawn from it: the games this server's
+        board shows, so none with too few players in it, and none outside the
+        rotation where the server hides those. closed says the day is over,
+        which is what ends a streak."""
+        cfg = self.cfg
+        shown = {game: rows for game, rows in self.history.games.items()
+                 if len(rows) >= cfg['minimum_players']
+                 and (self.rotation is None or game in self.rotation
+                      or cfg['rotation_off_mode'] == 'shown')}
+        streaks = gather_players_streaks(
+            cfg['guild_id'], self.date, self.results, self.games, self.player_aggs,
+            cfg['minimum_players'], closed) if players_streaks else {}
+        return Board(replace(self.history, games=shown), self.roster.name, self.streaks or {},
+                     streaks, closed)
+
+    def text_board(self, title=BOARD_TITLE, live=False):
+        """The same board in words, as message components: what goes out for a
+        day with nothing on it, and where a picture can't be sent. live says the
+        day is still open."""
+        cfg = self.cfg
+        return format_scoreboard_components(
+            self.results, self.date, self.parse.puzzle_numbers, title=title,
+            minimum_players=cfg['minimum_players'], streaks=self.streaks,
+            counted=store.counted_games(cfg), rotation=self.rotation,
+            rotation_off=cfg['rotation_off_mode'],
+            names={uid: self.roster.person(uid).name for uid in self.history.players},
+            scoring=cfg['scoring'], live=live)
+
+
+def read_day(session, cfg, date, messages):
+    """The ServerDay for `date` out of `messages`, the server's scores channels'
+    as one list, newest first (scoreboard.fetch_day, merged)."""
+    guild_id, tz = cfg['guild_id'], ZoneInfo(cfg['timezone'])
+    opens, window = cfg['hours_after_midnight'], cfg['time_window_hours']
+    avatars = build_avatar_pool(session, messages, make_timestamp_checker(date, tz, opens, window),
+                                guild_id)
+    parse = parse_results(messages, date, tz, opens, window, keys=store.counted_games(cfg),
+                          guild_id=guild_id, avatar_hashes=avatars)
+    return ServerDay(cfg, date, messages, parse, Roster(session, guild_id, messages),
+                     player_aggs_loader(guild_id))
+
+
+# --- The days before it ---------------------------------------------------------
+# Kept for the life of the process: a closed day no longer changes, so they are
+# read again only once there is another, or the server counts other games.
+_archives = {}   # guild_id -> ((the day it runs through, its games), [history.Day])
+
+
+def archived_days(cfg):
+    """Every day a server has on record, through its last_finalized_day, as
+    history.Days, oldest first. A game it no longer counts is left out of them,
+    as if nobody had played it."""
+    guild_id, through, counted = (
+        cfg['guild_id'], cfg['last_finalized_day'], store.counted_games(cfg))
+    if not through:
+        return []
+    if _archives.get(guild_id, (None,))[0] != (through, counted):
+        days = [build_day({**item, 'games': {game: item['games'][game] for game in counted
+                                             if game in item['games']}})
+                for item in store.fetch_days(guild_id, '0000-00-00', through)]
+        _archives[guild_id] = (through, counted), days
+    return _archives[guild_id][1]

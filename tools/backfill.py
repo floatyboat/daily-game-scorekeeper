@@ -33,9 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 import store
 from game_parser import (make_timestamp_checker, build_games, points_per_game,
                          SCORING_PER_GAME)
-from scoreboard import (
-    DISCORD_API_BASE, make_session, merged, parse_results, build_avatar_pool, reference_date,
-)
+from people import build_avatar_pool
+from scoreboard import DISCORD_API_BASE, make_session, merged, parse_results, reference_date
 
 DISCORD_BOT_TOKEN = os.getenv('DISCORD_BOT_TOKEN')
 
@@ -97,7 +96,7 @@ def backfill_days(session, cfg, tz, messages, start_dt, through_dt):
             checker = make_timestamp_checker(day_dt, tz, cfg['hours_after_midnight'],
                                              cfg['time_window_hours'])
             pool = build_avatar_pool(session, day_msgs, checker, cfg['guild_id'])
-            results, puzzle_numbers = parse_results(
+            results, puzzle_numbers, _ = parse_results(
                 day_msgs, day_dt, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
                 keys=store.counted_games(cfg), guild_id=cfg['guild_id'], avatar_hashes=pool,
             )
@@ -110,8 +109,8 @@ def backfill_days(session, cfg, tz, messages, start_dt, through_dt):
                 points = points_per_game(results, games, cfg['minimum_players'],
                                          scoring=SCORING_PER_GAME)
                 day = store.day_str(day_dt)
-                store.write_day(cfg['guild_id'], day, results, points, puzzle_numbers,
-                                scoring=SCORING_PER_GAME)
+                store.write_day(cfg['guild_id'], store.day_data(
+                    day, results, points, puzzle_numbers, scoring=SCORING_PER_GAME))
                 written += 1
                 total = sum(len(v) for v in results.values())
                 played = sum(1 for v in results.values() if v)

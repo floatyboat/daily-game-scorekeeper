@@ -1,34 +1,41 @@
 # Daily Scoreboard Bot — Spec
 
 The bot reads a server's scores channels for daily puzzle results, posts a scoreboard for
-yesterday's games, maintains a live sticky at the bottom of one of them, and serves slash
-commands and buttons. It persists each day's parsed results to DynamoDB and derives
-streaks and per-game stats from them. One deployment serves any number of servers;
-all per-server configuration lives in the table.
+yesterday's games as a picture, maintains a live sticky at the bottom of one of them, and
+serves slash commands and buttons. A server can also give it a channel that keeps today's
+scores up to date and one that keeps a longer-term leaderboard. It persists each day's
+parsed results to DynamoDB and derives streaks and per-game stats from them. One
+deployment serves any number of servers; all per-server configuration lives in the table.
 
 ## Architecture
 
 | Lambda | Module | Trigger | Role |
 |---|---|---|---|
-| `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
-| `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), and posts the commentary kinds that react to a result as it lands (see Commentary) |
+| `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); then the leaderboard channel's picture, once there is a new day for it (see The picture channels); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
+| `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), and keeps the live scores channel's picture on today so far, sticky or no sticky (see The picture channels) |
 | `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
-Shared modules: `game_parser.py` (game specs, parsing, scoring, render), `scoreboard.py`
-(Discord fetch/format helpers), `store.py` (all DynamoDB I/O and the config schema), and
-`commentary.py` (the registry of message kinds the commentary can post — pure; the daily
-and sticky lambdas run it, one cadence each, and the interaction lambda reads it for the
-Commentary form in `/setup`). `setup_panel.py`, the `/setup` panel and its forms, ships
-with the interaction lambda alone.
+Shared modules: `game_parser.py` (game specs, parsing, scoring, the board in words),
+`scoreboard.py` (Discord fetch/format helpers), `store.py` (all DynamoDB I/O and the
+config schema), `server_day.py` (one server's day, read once per pass for everything the
+pass makes of it), and `commentary.py` (the registry of message kinds the commentary can
+post: it decides and words them, the daily and sticky lambdas send them, one cadence each,
+and the interaction lambda reads it for the Commentary form in `/setup`). `setup_panel.py`,
+the `/setup` panel and its forms, is the interaction lambda's alone. The pictures have
+modules of their own (see Pictures).
 
 Deployment is zip upload from three GitHub Actions workflows into `us-east-1`; there is
-no IaC. Each workflow packs `src/` **flat** (`zip -j`) so the modules land at the archive
-root, which is what `<module>.lambda_handler` requires.
+no IaC. Each workflow zips the contents of `src/`, `fonts/` included, so the modules land
+at the archive root, which is what `<module>.lambda_handler` requires. Every function
+ships all of `src/`, and a push deploys the ones it can change: a module only one function
+runs (its handler, `setup_panel.py`) redeploys that one, and any other redeploys all three.
 
-Dependencies are bundled, never inherited. Every workflow installs `requests`, `Pillow`
-and `python-dateutil` into the zip (plus `PyNaCl` for the interaction lambda) and asserts
-they are present at the archive root before uploading. No lambda declares a layer;
-`tools/infra_setup.py` reports any layer it finds as drift and removes it under `--prune`.
+Dependencies are bundled, never inherited. Every workflow installs `requests`, `Pillow`,
+`python-dateutil`, `resvg-py` and `fonttools` into the zip (plus `PyNaCl` for the
+interaction lambda), then unpacks the finished zip in the image it was built in, imports
+the handler and draws a page with it before uploading, so a missing module, font or
+dependency fails the build. No lambda declares a layer; `tools/infra_setup.py` reports any
+layer it finds as drift and removes it under `--prune`.
 
 `tools/infra_setup.py` is the declaration of the stack — table, one IAM role per lambda,
 the three functions, log retention, both schedules, the Function URL — and converges live
@@ -48,7 +55,9 @@ deploy dependency. These item types cover every access pattern:
 PK                          SK                 Contents
 GUILDS                      GUILD#<guild_id>   per-server config: board_channel_id,
                                                sticky_channel_id,
-                                               extra_input_channel_ids, timezone,
+                                               extra_input_channel_ids,
+                                               live_channel_id,
+                                               leaderboard_channel_id, timezone,
                                                hours_after_midnight, post_hour,
                                                time_window_hours, minimum_players,
                                                daily_enabled, sticky_enabled,
@@ -65,6 +74,8 @@ GUILDS                      GUILD#<guild_id>   per-server config: board_channel_
                                                settings, each a map key->bool),
                                                keep_first_preview,
                                                last_finalized_day, last_posted_day,
+                                               live_message, leaderboard_message (the
+                                               message each picture channel keeps),
                                                missing_since (set while the bot is
                                                not in the guild),
                                                rotation_day + rotation_games (the
@@ -113,6 +124,10 @@ Access patterns → reads:
 
 - **`/play` and Scores ordering**: one `Query PK=GUILD#<gid>, SK begins_with AGG#` returns every
   game's streaks, all-time player set, and 30-day count in a single call.
+- **Leaderboard and `/stats`**: one range Query over every `DAY#` item up to
+  `last_finalized_day` (`server_day.archived_days`), kept for the life of the process,
+  since a closed day no longer changes. A game the server has stopped counting is left
+  out, as if nobody had played it.
 - **Rollups / rebuild**: a month is ≤31 `DAY#` items, one range Query; pivoted in memory
   for every player at once.
 - **Multi-guild fan-out**: all configs share the `GUILDS` partition, so the scheduled
@@ -166,7 +181,8 @@ few enough values is a menu, anything else a text box.
 | `minimum_players` | Board | `1` | Games with fewer players are hidden and score nobody |
 | `rotation_off_mode` | Board | `shown` | Board display of off-rotation plays: `shown` below the scored games, or `hidden` |
 | `pin_keep_days` | Board | `30` | Days of boards kept pinned (1–`PIN_CAP`); older ones are unpinned |
-| `daily_shame` | Board | `true` | Whether the posted board lists who skipped each scored game as a 💩 DNF, on the placement scale only |
+| `live_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with today's scoreboard, updated as results come in; unset, there is none — see The picture channels |
+| `leaderboard_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with the leaderboard, redrawn for each new day on record; unset, there is none — see The picture channels |
 | `rotation_count` | Rotation | `5` | Games in the daily rotation, fixed games included; the upper bound is `len(GAME_SPECS)` (currently 33), so adding a game widens it; the form offers a menu while the values fit in one (25 games or fewer) and a text box past that, as now, and reads either shape back |
 | `rotation_mode` | Rotation | `swap` | `swap` replaces under-played members, `random` re-draws daily |
 | `rotation_keep_players` | Rotation | `5` | Swap threshold to hold a seat: a scored game under it rotates out |
@@ -177,13 +193,15 @@ few enough values is a menu, anything else a text box.
 | `sticky_crown` | Sticky | `true` | Whether the sticky names the 🏆 champion: whoever took the 👑 on the last board, with how many boards in a row from two on (see Read paths and display) |
 | `delete_wordle_recap` | Sticky | `false` | Whether the sticky pass deletes the Wordle app's daily recap of yesterday's results |
 | `commentary_overrides` | Commentary | `{}` | Each message kind the guild has explicitly switched on or off, keyed by `Trigger.key`; a kind with no entry follows its default |
-| `commentary_midday_hour` | Commentary | `13` | Guild-local hour the midday standings board posts in, if anyone has scored by then; never later |
+| `commentary_midday_hour` | Commentary | `13` | Guild-local hour Top scores posts in, if there is a result to show by then; never later |
+| `commentary_top_scores` | Commentary | `scored` | The games Top scores shows: `scored`, the ones that count today, or `all` of them |
 | `commentary_last_call_hours` | Commentary | `3` | Hours before the window closes that the streak last call posts; `0` turns it off |
 | `commentary_nudge_after_hours` | Commentary | `2` | Hours since a player's last result before the nudge names them |
-| `last_finalized_day` | — | — | Written at finalize; records how far aggregates are folded |
+| `last_finalized_day` | — | — | Written at finalize; how far the archive and the aggregates over it run, board posted or not: what the leaderboard, `/stats` and the streak milestones go by |
 | `last_posted_day` | — | — | Written after a real post; the post gate |
 | `missing_since` | — | — | Set by the hourly membership reconcile while the bot is not in the guild; both scheduled lambdas skip a marked guild — see Membership |
 | `board_refused_since` | — | — | Set when the sticky's channel is told the board channel refuses the bot, cleared once a post goes through there again: one note per refusal — see Scheduling |
+| `live_message`, `leaderboard_message` | — | — | The message each picture channel keeps its picture in: its channel, its id and a key for what it shows — see The picture channels |
 | `rotation_day` | — | — | The day the stored rotation governs (set_rotation, real runs only) |
 | `rotation_games` | — | — | The rotation drawn for that day, as game keys |
 | `rotation_prev_day` | — | — | The day the displaced rotation governed — the board scores that day hours after the new draw lands |
@@ -213,12 +231,13 @@ reaches it loses its oldest messages, never its newest. The reads are merged new
 by snowflake id and parsed as one (`merged`), so a player's earliest result in a game
 counts wherever it was posted. A channel Discord refuses or no longer has (403, 404)
 is left out of the read rather than failing it: a scores channel an admin has since
-locked or deleted costs only its own results.
+locked or deleted costs only its own results. The live scores and leaderboard channels
+are never read: a result posted in one counts only if it is a scores channel too.
 
 A channel is checked before it is saved (`resolve_channel`), a first `/setup`'s included,
-against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages
-and Read Message History, in every one of them, since each is read and posted in — the
-board, the sticky and the commentary, or the replies to results posted there. What
+against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel and Send
+Messages in every one of them, Read Message History in the ones it reads, and Attach Files
+in the ones it posts pictures in, which is all but the extra scores channels. What
 the bot holds is worked out the way Discord does, from the guild's roles, the bot's, and
 the channel's overwrites (`scoreboard.missing_permissions`), and a channel short of
 anything is refused with the permissions to grant, rather than going dark later. The
@@ -323,12 +342,16 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
   configuration at all. That bot is one application, so it carries the same ID in every
   server it joins: `game_parser.WORDLE_BOT_ID` is a **constant, not a setting** — there is
   nothing per-server to discover, and no reason a server would want it pointed elsewhere.
-  Grids are attributed to players by avatar hash, and multi-player grids match against
-  server avatars as well as global ones.
+  Grids are attributed to players by avatar hash (`_match_avatar`). Anybody can join a
+  game somebody else posted, so the candidates (`people.build_avatar_pool`) are every
+  member the server has a result from and every member the app's own text names, besides
+  whoever posted that day, each with their server avatar and their account's, or with the
+  initial the app draws for somebody who has neither. A grid nobody's face is clearly the
+  closest to is left out rather than guessed at.
 - **It is free where that bot isn't posting.** Both image paths key on the message's author
   being `WORDLE_BOT_ID`, and both are reached only after the text-pattern loop has already
   failed: `match_message` considers attachments only for that author, and
-  `build_avatar_pool` returns `{}` from an in-memory scan (`_has_multiplayer_wordle`) unless
+  `build_avatar_pool` returns `{}` from an in-memory scan (`_group_games`) unless
   the window actually holds a multi-player grid — before any member fetch or CDN round
   trip. A server without the Wordle bot does no image work whatsoever.
 - Discord's payload caps bound the game surfaces (constants in `scoreboard.py` and
@@ -433,13 +456,14 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
   every day, rotation or not — real points are frozen for off-rotation games, so
   per-game, per-player, and overall streaks stay alive off-rotation, and their play
   counts still drive earn-in. The rotation narrows the scoring to its own games: the
-  points summary sums rotation games alone, on the rotation scale below. `rotation_off_mode` is purely a **daily-board
-  display** switch — `shown` (default) renders the played off-rotation games as a
-  separate zero-point section below the scored ones, `hidden` omits that section and
-  changes nothing else (not the archive, not the sticky counts, not `/play all`). The
-  `DAY#` item records the governing rotation, so future rollups can exclude
-  off-rotation frozen points — the per-player `points_sum` aggregate still includes
-  them, and the day record stays the rollup source of truth.
+  points summary sums rotation games alone, on the rotation scale below.
+  `rotation_off_mode` is purely a **display** switch for the day's boards — `shown`
+  (default) puts the played off-rotation games below the scored ones, for no points,
+  `hidden` leaves them out and changes nothing else (not the archive, not the sticky
+  counts, not `/play all`). The `DAY#` item records the governing rotation, which is how
+  the leaderboard and any future rollup leave off-rotation points out of a day's totals —
+  the per-player `points_sum` aggregate still includes them, and the day record stays the
+  rollup source of truth.
 - **The announcement.** With the draw, the daily lambda posts "Today's games": a bare
   header over the new rotation as link-button rows — the buttons carry the emoji-title
   labels, the content repeats none of them. It goes to the board channel, whether or
@@ -495,8 +519,8 @@ with what is still missing (`setup_panel.go_live_hint`) and highlights the Basic
 
 ## Commentary
 
-The posts between boards: a nudge to whoever left today's games half-played, a midday
-standings board, a last call board for streaks about to break, and one-line callouts —
+The posts between boards: a nudge to whoever left today's games half-played, the day's top
+scores so far, a last call board for streaks about to break, and one-line callouts —
 lead changes, beatable ties, a clean sweep, a first-ever result, a streak milestone. On
 by default; unticking
 Commentary under Basics in `/setup` stops it. The nudge is the one kind that ships **off**
@@ -516,7 +540,7 @@ scores channels hear only replies.
   per-kind switch is `commentary_overrides`, a map of explicit choices resolved by
   `trigger_enabled()` exactly as each per-game setting is by `store.game_on()`.
 - **Two cadences.** `HOURLY` kinds run on the daily lambda's tick
-  (`lambda_function.commentary_tick`): the scheduled ones — last call, midday board,
+  (`lambda_function.commentary_tick`): the scheduled ones — last call, top scores,
   nudge — and the beatable-tie line, a nudge in spirit that waits for the hour and reads
   beneath the nudge when both fire. `STICKY` kinds run on the sticky's every-minute pass
   (`sticky_lambda.run_commentary`), which already holds the parse: the ones that answer a
@@ -527,8 +551,8 @@ scores channels hear only replies.
   Each pass evaluates only its own cadence, and both persist to the same state item.
 - **Three kinds.** `BODY` is the message itself (the nudge): at most one body or board per
   pass, the first in registry order wins and the rest re-detect next time. `BOARD` is a
-  Components V2 board as the body (the last call, the midday standings). `FLAVOR` lines
-  ride beneath whatever
+  Components V2 message as the body: the last call's board, the Top scores picture.
+  `FLAVOR` lines ride beneath whatever
   body posts in the same pass — under a board as one more Text Display, unless that breaks
   the board's budget, in which case they wait — or post on their own. **One post per guild
   per pass**, whatever fired.
@@ -574,11 +598,11 @@ scores channels hear only replies.
   channel; the window and the board (`closed`) still stop a pass before anything is
   detected. By default (`ANY`) a kind waits while there are any, so the bot never stacks two
   messages in a row. The nudge (`OWN`) waits only while one of them is itself a nudge, told
-  apart by its openings (`NUDGE_HEADINGS`): a lead-change line, the midday board or the
-  morning board never hold a nudge back, but two nudges never stack. The midday board and
+  apart by its openings (`NUDGE_HEADINGS`): a lead-change line, the top scores or the
+  morning board never hold a nudge back, but two nudges never stack. The top scores and
   the last call (`NEVER`) wait on nothing, because a scheduled post is not the bot talking
   twice and a one-liner an hour earlier must not push it back for hours (a replay of a busy
-  day showed exactly that), or, for the midday board, which has only its hour, cancel it.
+  day showed exactly that), or, for the top scores, which have only their hour, cancel it.
   The last call needs it for a second reason: a day nobody has played puts every server
   streak on the line, and on exactly such a day nothing ever clears the morning board out
   of `unanswered`, so `ANY` would hold it back on the day it has the most to say. The
@@ -586,13 +610,12 @@ scores channels hear only replies.
   two players reaching milestones in one pass answer different results, and under `ANY`
   the second would wait behind the first reply until somebody else spoke, hours after
   the result it congratulates. Bodies then gate themselves: the last call fires on the
-  first pass within `commentary_last_call_hours` of the close; the midday board only on
-  the pass in `commentary_midday_hour` itself, and only with somebody actually on the
-  standings by then (exactly what `format_points_summary` would print, so the kind stays
-  quiet on a day whose board would be empty: scoring `off`, or only poops so far). A pass
-  that cannot post it — nobody on the standings yet, the board still to come, a tick that
-  failed — costs the day its midday board rather than handing it to a later hour, where a
-  slow day's board went out whenever somebody first scored, as late as the evening. The
+  first pass within `commentary_last_call_hours` of the close; the top scores only on
+  the pass in `commentary_midday_hour` itself, and only with something to show by then: a
+  result that wasn't failed, in a game `commentary_top_scores` covers. A pass that cannot
+  post them — nothing in yet, the board still to come, a tick that failed — costs the day
+  its top scores rather than handing them to a later hour, where a slow day's went out
+  whenever somebody first scored, as late as the evening. The
   nudge fires `commentary_nudge_after_hours` after a player's last result and never
   inside the final hour (the last call owns it).
 - **What each kind says.** *Nudge* (the kind that ships off): everyone who has a result in
@@ -605,9 +628,8 @@ scores channels hear only replies.
   that is only `### ⏰ Last call!` (`LAST_CALL_HEADING`) — no countdown, since
   `commentary_last_call_hours` decides when it posts, not what it says — and holds the day
   streak line (`📅 Day streak`); a teal block under it holds one line per game with a
-  streak on the line, so each streak is named once: the server's game streaks with no
-  player tied to them first, then the games players are named in, each group longest
-  first. The `🔥N` after a
+  streak on the line, in the app-wide order (`game_sort_key`), so each streak is named
+  once. The `🔥N` after a
   game's name is the server's streak, as on the board's game titles, there only while
   nobody has scored that game today (off-rotation included); the day streak line carries
   the server's day streak while nobody has scored anything. A poop never spends a server
@@ -627,15 +649,11 @@ scores channels hear only replies.
   naming it would ask for a result the player can no longer produce (the overall streak
   survives a poop — another game can still carry it — so it stays at risk until every game
   is posted); at most 10 players, longest streaks first; pings the players it names. A
-  server streak or a player's alone is enough to post. *Midday*: **the standings so far
-  and nothing else**
-  (`format_scoreboard_components` with `MIDDAY_TITLE` and `standings_only`), so the post is
-  the header container alone — heading, server streak, points summary — with no games
-  section under it and `rotation_off_mode` therefore moot; `NOTIFY`. Points still come from
-  the rotation alone, as on the morning board. One subtext line under it counts the results
-  and games the Scores button would show this guild (the rotation, plus off-rotation games
-  where `rotation_off_mode` is `shown`) and points at the button; no sticky means no
-  button, so the line is dropped rather than pointed at nothing. *First
+  server streak or a player's alone is enough to post. *Top scores* (key `midday`): the
+  best result in each game so far, as a picture and nothing else (see Pictures);
+  `NOTIFY`. `commentary_top_scores` says in which games: the ones that count today, or
+  all of them, those that count first. On a server that plays one game it is the three
+  best results in it. *First
   result*: a player in today's results who is in no game's all-time `players` set —
   checked only once yesterday is finalized, since the sets fold at post hour. It pings
   the newcomer, as a reply to their first result of the day; two newcomers in one pass
@@ -653,8 +671,8 @@ scores channels hear only replies.
   who passes the early leader on fewer games clears the check at once, since the player
   they passed has already played more, and once the day has a leader, every change is
   said as it happens. The day's first line says who is in front, since
-  nothing has changed hands yet: “out to an early lead” before the midday standings hour
-  (`commentary_midday_hour`, the hour the midday board posts in; `before_midday`), plain
+  nothing has changed hands yet: “out to an early lead” before the hour the top scores
+  post in (`commentary_midday_hour`; `before_midday`), plain
   “leads” after it, because the games check can hold the first lead back until late in
   the day. Every later line reads “takes the lead”, since it always names someone other
   than the last line did.
@@ -716,7 +734,7 @@ scores channels hear only replies.
   passes). `SILENT` adds `FLAG_SUPPRESS_NOTIFICATIONS`, so nobody gets a push: the lead
   change and clean sweep one-liners, which reply to nothing. `NOTIFY` drops that flag but names
   nobody, so it reaches whoever has the channel on All Messages and no one else: the
-  midday board and the tie line, both once-a-day-ish and worth noticing. `PING` also puts
+  top scores and the tie line, both once-a-day-ish and worth noticing. `PING` also puts
   the users the render lists as mentions into `allowed_mentions`: the nudge, the last call
   and the first-result welcome, the one flavor line that pings, since it is written to one
   person who has no reason yet to be watching the channel. Discord
@@ -737,18 +755,16 @@ scores channels hear only replies.
   when a pass has a post to record — **before** the
   post goes out, so a record that fails stops the post rather than letting an unrecorded
   one be said again the next time a human posts. `once` kinds
-  (last call, midday) have their key as their one id and are not even asked again after
+  (last call, top scores) have their key as their one id and are not even asked again after
   it: that is what keeps the last call from re-reading every player's partition on the
   hours after it fired. Never written on a test run.
-- **Commentary boards are not scoreboards.** `is_scoreboard_message` matches any
-  Components V2 message, which would make a midday board or a last call in the input
-  channel the sticky's Yesterday link and satisfy the posted-today check (a last call
-  lands on the same calendar date as the next board wherever the day closes after
-  midnight), so it excludes a post whose first Text Display starts with
-  `board_heading(MIDDAY_TITLE)` or `LAST_CALL_HEADING` (`is_commentary_board`). The daily
-  board, the Scores button and the midday board all open with `game_parser.board_heading`,
-  so the title is the only thing that tells those apart and nothing else can drift; the
-  last call's heading is its own constant, beside `MIDDAY_TITLE` in `scoreboard.py`.
+- **Only the daily board is a scoreboard.** `is_scoreboard_message` picks out what the
+  Yesterday link opens, the posted-today check looks for and the pins rotate over: a
+  Components V2 message that opens with a picture called `SCOREBOARD_FILE`, or, for a
+  board that went out in words, with its heading (`board_heading(BOARD_TITLE)`). Every
+  other picture has a file name of its own (`pictures.py`) and the last call its own
+  heading, so none of them can stand in for the board (a last call lands on the same
+  calendar date as the next board wherever the day closes after midnight).
 - **Previewing.** `{'test': true, 'commentary': true}` on the daily lambda runs its stage
   alone for every guild, switched on or not, to the test channel — the real hour's
   evaluation against the real channel and state, writing nothing. `{'test': true,
@@ -861,17 +877,19 @@ was great enough to earn one.
   `last_played_day == D-1` → increment, else reset to 1. Not played on D: archive into
   `best_streak` if higher, reset to 0.
 - **Active** (for display and sort) = `last_played_day >= yesterday`; otherwise renders as
-  0. Live views (sticky, `/play`, Scores) display `current_streak + 1` for games already
+  0. Live views (sticky, `/play`, Scores, live scores) display `current_streak + 1` for
+  games already
   played today per the live parse, so a 12-day streak reads "🔥 13" the moment someone
   keeps it alive.
 - A game disabled for a while and re-enabled resumes from whatever `last_played_day`
   implies — normally a reset streak.
-- One display threshold governs every *server* streak surface (the board's server line and
-  game suffixes, `/play` suffixes, sticky flair, break callouts): the `MINIMUM_STREAK` env var,
-  default 3. Shorter streaks still accrue but neither render nor sort: `game_sort_key`
-  spends the same `shown_streak()` threshold the labels do, so a streak nothing on screen
-  shows can't move a game in the order either. `/stats` is deliberately outside it — see
-  Read paths and display.
+- One display threshold governs every streak on a board, a button or a post, the server's
+  and the players' alike: the `MINIMUM_STREAK` env var, default 3. Shorter streaks still
+  accrue but neither render nor sort: `game_sort_key` spends the same `shown_streak()`
+  threshold the labels do, so a streak nothing on screen shows can't move a game in the
+  order either. `/stats` is deliberately outside it: a board shows what is worth
+  announcing to a server, a card shows a player their real numbers, and a streak of one is
+  a real number. So are the leaderboard's Streaks, which name the longest there is.
 
 ## Write path (daily lambda, the only writer)
 
@@ -915,21 +933,28 @@ retroactively.
   desc → title. The 30-day
   tier keeps the tail current: all-time sets only grow, so without it a game the server has
   drifted away from outranks a newer one forever. Used everywhere games are
-  listed — `/play`'s buttons, the sticky's game row, and scoreboard
-  sections — so the app presents one consistent order. One helper (`game_link_button`)
+  listed — `/play`'s buttons, the sticky's game row, every picture, the last call, the
+  streak-ended lines, `/setup`'s menus and game pages — so the app presents one consistent
+  order. The leaderboard isn't about one day and shows no game's own streak, so there the
+  first two tiers fall away (`stats.Window.in_order`). The one exception is a player's own
+  card, whose games are in the order they play them most. One helper (`game_link_button`)
   renders every game link button: emoji, title, and a streak suffix — `🔗 Connections 🔥14`.
   Today's live count orders the list but is not in the label. `sticky_row_games` sits on
   the same ordering and is the single definition of *what the sticky is showing*: the
   sticky renders it and the `/play` list subtracts it, so the two can never drift into
   showing one game twice or dropping one between them.
-- **The board shows the server's streaks; `/stats` shows yours.** That split is the whole
-  display rule, and it is why a `🔥` on the board always means "this server" and never
-  "you". A board carrying a number per player per game rendered around forty of them on an
-  ordinary day, in three different senses of the same emoji; the numbers were never the
-  problem, the ambiguity was.
-- **Scoreboard and Scores button** (`format_scoreboard_components`, one shared path) take an
-  optional streaks argument, and everything it renders is server-wide:
-  a `🔥 **N-day server streak**` line under the heading (`_server_streak_line()`, carried on
+- **A day's board is a picture** (see Pictures), from its first result on: the posted
+  board, the Scores button and the live scores channel all draw the same page
+  (`ServerDay.board`, `boards.drawn`). Under the posted one goes a line of names
+  (`pictures.names_line`), since a picture pings nobody: the podium behind its medals, then
+  everyone else who played.
+- **The board in words** (`ServerDay.text_board`, `format_scoreboard_components`) is what
+  goes out for a day with nothing on it, and wherever the picture can't be drawn or
+  Discord turns it away, so a server gets its board either way. A post that may have landed
+  (a timeout, a 5xx) isn't sent again in words: the next tick looks for it in the channel
+  first. Its streaks are the server's alone, so a `🔥` there always means "this server" and
+  never "you", because words have no room to say whose each number is:
+  a `🔥 **N-day streak**` line under the heading (`_server_streak_line()`, carried on
   the heading's own Text Display so it costs no component), a `🔥N` suffix on each game's
   title line, and a `💔 <Game> streak ended at N` callout on the day it breaks. Score lines
   and the points summary carry no streak markers at all.
@@ -937,11 +962,10 @@ retroactively.
   container — a broken streak is a game nobody played, which is what that block is, and the
   container renders for callouts alone when no off-rotation game was played. Without a
   rotation (or under `rotation_off: hidden`, which suppresses that container) they fall back
-  to the foot of the scores section. On a no-results day, and on a `standings_only` board
-  (the midday standings), where there is no scores section either, they fall back to the
-  header container.
+  to the foot of the scores section. On a no-results day, where there is no scores section
+  either, they fall back to the header container.
 - **A board with nothing on it** (`empty_board_lines()`) says which kind of empty it is. A
-  live view (the Scores button, the midday standings, a `days_back: 0` preview) passes
+  live view (the Scores button, a `days_back: 0` preview) passes
   `live=True` and reads "no scores **yet**", names a few of the day's games, and closes on
   the server streak today would cost, under a headline drawn from a small pool keyed on
   the date so a run of quiet days doesn't repeat itself. The posted board's day is closed,
@@ -949,20 +973,16 @@ retroactively.
   over, and nothing done now changes it. Both render **gray** rather than
   gold, which is the same rule the rest of the board follows: gold means the day was
   scored. A live view reads every scores channel wherever it is opened
-  (`interaction_lambda.fetch_today_results`), so an empty one means nobody has played.
-- **`/stats`** (`gather_player_stats()` + `format_stats()`) is the personal counterpart: an
-  ephemeral reply listing the invoker's overall streak, best, and lifetime plays, then one
-  line per game with a live streak, ordered by that streak, with lapsed games named in a
-  single subtext line. One Query on `GUILD#<gid>#PLAYER#<uid>` covers every game the player
-  has ever played, so the cost is flat in the size of the server, and today's live parse
-  folds in the same "played on ref_date" flag every other surface uses. **`MINIMUM_STREAK`
-  does not gate it**: the board shows what is worth announcing to a server, `/stats` shows a
-  player their real numbers, and a streak of one is a real number. Reading the guild's
-  *input* channel rather than wherever `/stats` was typed is what makes today countable; a
-  failed read costs the day, not the reply, since stored history is the substance.
-- **Why `gather_streaks()` is server-only**: it used to fan out a `batch_get` across every
-  player who scored, to feed markers no surface renders any more. That read is gone with
-  them — one partition Query is now the whole cost of a board.
+  (`interaction_lambda.read_today`), so an empty one means nobody has played.
+- **`/stats`** is the personal counterpart: the invoker's own card, drawn (see Pictures) off
+  every day on record and today's live parse. Reading the guild's *input* channels rather
+  than wherever `/stats` was typed is what makes today count. There is no telling a card in
+  words, so where its picture can't be sent the reply asks them to try again.
+- **What streaks cost to read.** The server's (`gather_streaks()`) come off the one cached
+  partition Query every surface makes anyway. The players' own, which only a day's picture
+  shows (`gather_players_streaks()`), take a Query for each player on it, through the
+  pass's memoized loader, and on a closed day's board one batched read of everyone else's
+  day streak besides, to find who ended theirs by sitting the day out.
 - **Sticky**: up to two rows — today's games (`sticky_games` of them, in `sticky_row_games`
   order, drawn from the rotation where one governs the day) sitting *above* the action row
   Games · Scores · Yesterday, because the games are what the sticky is for and the buttons
@@ -999,6 +1019,79 @@ retroactively.
   when its content *or* any button changes, which covers the counts moving, the game row
   reshuffling as the day's plays land, and an admin resizing or removing it.
 
+## Pictures
+
+Every picture is one page design (`draw.py`): the bot's icon opened up, a calendar page with
+a colored header and two binder rings, holding abacus trays. It is written as SVG and turned
+into a PNG by resvg, one small wheel and no browser.
+
+| Picture | Drawn by | Where |
+|---|---|---|
+| The scoreboard, or one game's results | `boards.py` | The posted board, the live scores channel, the Scores button |
+| Top scores | `boards.py`, `share_art.py` | The commentary, once a day |
+| The leaderboard | `leaderboard.py` | The leaderboard channel |
+| A player's card | `stats_card.py` | `/stats` |
+
+- **What they are drawn from.** `history.build_day` reads a day in the shape it is archived
+  in (`store.day_data`), one on record and one still open alike, so a picture of today reads
+  as it will tomorrow. Every place, point and crown is the one that day's board froze:
+  nothing here scores the past again. `stats.Window` is what the longer-term pages ask of a
+  run of days: standings, rates, rivals, records, streaks and reigns.
+- **The scoreboard** (`boards.scoreboard`): a column for each player, most points first, and
+  a row for each game, the ones that count above a divider, with every game's podium in
+  gold, silver and bronze. The server's day streak is in the header and a game's beside its
+  name; a player's own is on a dark tag, on their points for the day streak and on their
+  score for a game's. The board of a closed day also shows what it ended, as 💔: a game
+  nobody played takes a row of its own at the foot, and a player who sat the day out a
+  faded column. They aren't in the line of names, so nobody is pinged for not playing.
+- **One game's results** (`boards.results_board`) take the scoreboard's place on a closed day
+  with a single game played, whatever the rotation: every result drawn, on a tile each or,
+  where several fit on a line, in a list. The game's name and streak stand over them, a
+  player's day streak goes by their name, and the games whose streaks ended go under it all,
+  beside whoever lost their own. A day still open keeps to the scoreboard, since another
+  game can come in at any time.
+- **A server that plays one game** (`Board.servers_game`: its rotation holds one, or without
+  a rotation nobody has played another in 30 days) sees that game's results from the first
+  one in, with its name in the header. Its Top scores are the three best, and its
+  leaderboard trades the trays that compare games for how its results spread.
+- **Top scores** draws the best result in each game from the share its player posted
+  (`share_art.art`), or from the grid read out of the Wordle app's image: the first one in
+  where several are level, with the others' faces behind. A share is whatever somebody
+  typed, so a drawing takes only the marks it knows, and no word of the answer; a share
+  with none of them gets the game's emoji.
+- **The leaderboard** is two pages in one. The last 30 days: the standings, with a bead for
+  each day played; who wins each game most, the rivals and the closest finishes, which each
+  take three meetings to count; and the longest streaks. All time: days won and the longest
+  runs, the record in each game and who holds it, and the longest streaks ever. A tray or a
+  column with nothing in it yet is left out and the page closes up around it, and there is
+  no leaderboard until somebody has a point in the last 30 days, so none at all where
+  `scoring` is `off`.
+- **A player's card** has their medals, their longest run of boards on top, results and
+  records, then how often they win each game, their record against each rival, and every
+  streak, now and at its best.
+- **Names and faces** (`people.Roster`) come from the server's member list, one request per
+  1,000 members kept for 15 minutes, which takes the Server Members Intent. Without it, and
+  for somebody who has left, they are the account's. A letter the bundled fonts don't have
+  gives way to its plain form or is left out, and a name with nothing left to draw to the
+  username.
+- **Size.** A page is as wide as what is on it: the scoreboard grows by a column for each
+  player until the page is full, and only then narrows the columns. Discord's desktop client
+  fits a lone image to 600 by 350, so tiles go as many to a row as shows them largest in
+  that, and a small page has clear space beside it, or it would come out larger than a full
+  one.
+- **For screen readers** every picture carries its results in words as its description, up
+  to Discord's 1,024 characters.
+- **The picture channels.** Live scores and the leaderboard each keep **one message** in a
+  channel of their own (`pictures.keep_posted`), off until one is picked in `/setup`.
+  Editing it notifies nobody. The table remembers the message with a key for what it shows,
+  so a pass with nothing new sends nothing: for the live scores the key is the drawing
+  itself, faces included, and for the leaderboard the day it runs through. The message
+  follows its setting: a new channel moves it, clearing the channel deletes it, and one
+  somebody has deleted comes back with the next update. The record is swapped with a
+  conditional write, so of two runs that both post, the later one takes its own back down.
+  Until a day's first result the live scores show the last board posted, copied out of its
+  message.
+
 ## Commands
 
 - **`/setup`** — admin-only via `default_member_permissions` = Manage Server; the handler
@@ -1006,9 +1099,10 @@ retroactively.
   submissions alike, since servers can re-map the default. One command, no options: every
   setting lives on the panel it opens (`setup_panel`).
   - **Panel.** An ephemeral Components V2 message: the whole configuration, one section
-    per `setup_panel.SECTIONS` entry (Basics, Games, Schedule, Board, Rotation, Sticky,
-    Commentary), each a summary beside an Edit button — Open for Games, which swaps the
-    panel for the game pages in place (see Games and per-server settings).
+    per `setup_panel.SECTIONS` entry (Basics, Games, Schedule, Board, Live scores &
+    leaderboard, Rotation, Sticky, Commentary), each a summary beside an Edit button —
+    Open for Games, which swaps the panel for the game pages in place (see Games and
+    per-server settings).
   - **Forms.** Edit answers with that section's modal, filled in with what is stored at
     that moment. Discord caps a modal at five fields and won't open one from another,
     which is why the settings come in sections rather than as one form; on/off fields
@@ -1047,9 +1141,9 @@ retroactively.
   Random row; V2 is what lets it run past five rows, up to `MAX_PLAY_GAMES`. It leaves out
   the games already on the sticky's row; the optional `all:true` lists every one, scored
   games sorted above off-rotation ones (see Daily rotation).
-- **`/stats`** — open to everyone, no permission gate: the invoker's own streaks, overall
-  then per game, as an ephemeral reply. Deferred like the other live views, since it reads
-  the scores channels to decide whether today counts yet. See Read paths and display.
+- **`/stats`** — open to everyone, no permission gate: the invoker's own card, as an
+  ephemeral reply. Deferred like the other live views, since it reads the scores channels
+  for today's results. See Pictures.
 - **`/suggest`** — open to everyone, no permission gate: a modal (Discord's only multi-line
   input) taking a game name, an optional link, and a pasted result, posted to the
   `DEV_CHANNEL_ID` channel as a candidate `GAME_SPECS` entry. The paste goes in a code
@@ -1105,23 +1199,25 @@ retroactively.
   board when the local hour has reached its `post_hour` and `last_posted_day` is stale
   (with a scoreboard-already-in-the-board-channel check as belt and braces), and draws the
   rotation when the scoring day has rolled over past `rotation_day`, which lands it on the
-  first tick at or after the guild's day start. Posting and finalizing are decoupled: test
-  runs finalize, idempotently, but never post for real and never advance `last_posted_day`
-  or the rotation.
+  first tick at or after the guild's day start. The day is put on record before its board
+  goes out and whether or not it does, so a server whose board channel refuses the bot still
+  has its streaks, its leaderboard and `/stats`. The commentary and the leaderboard follow,
+  each guarded on its own (`lambda_function.attempt`).
 - The sticky rule fires every minute, loops guilds the same way, and runs around the
   clock: the day it tracks is whichever one `reference_date` says is open, so it rolls
   over to "No scores yet today" at each guild's **day start** rather than waiting for the
   board. It reads every scores channel and settles the sticky in its own; the probe that
-  skips a settled guild reads one message per scores channel. The Yesterday button links
+  skips a settled guild reads one message per scores channel. A guild with a live scores
+  channel gets the pass with or without a sticky. The Yesterday button links
   the newest board in the board channel, wherever the sticky lives. Between day start and
   a later post hour that board still covers the day before the one being tracked, so the
   button is dropped until `last_posted_day` reaches that day.
 - Link-preview suppression rides on that pass: each message the sticky counts, in whichever
   scores channel, also gets its
   embeds flagged away when its game has `game_strip_previews` on (every game, by default).
-  It therefore needs Manage Messages, and does nothing in a guild with `sticky_enabled` off — that guild is skipped
-  before anything is scanned. Turning it off stops future stripping; it never restores an
-  already-stripped preview. With `keep_first_preview` on (off by default), each game's
+  It therefore needs Manage Messages, and does nothing in a guild with `sticky_enabled`
+  off, whose pass, if it has a live scores channel to keep, only reads. Turning it off
+  stops future stripping; it never restores an already-stripped preview. With `keep_first_preview` on (off by default), each game's
   earliest result of the day is left as it was posted (`strip_previews`): the earliest
   across the scores channels, and of every result rather than of those still showing a
   preview, so stripping the rest never makes a later one the first.
@@ -1158,6 +1254,11 @@ retroactively.
   hour its commentary, nor the reverse. Its `STICKY` kinds ride the sticky's every-minute
   pass, on the parse it already makes, again in their own try/except so a commentary
   failure never costs the channel its sticky. See Commentary.
+- The picture channels ride both rules, each in its own try/except (see The picture
+  channels). The live scores come last on the sticky's pass, off the same parse, so they
+  are at most a minute behind a result. The leaderboard comes last on the hourly tick and
+  reads its guild's config again first, because the board's stage may only just have moved
+  `last_finalized_day` on: the new day is on it the hour the board goes out.
 - Onboarding is automatic: `/setup` writes the config item and the next tick picks the guild
   up, with no deploy or schedule change. Every tick reads the configs afresh
   (`store.all_configs`), so a save also reaches the sticky on its next pass, before a pass on
@@ -1165,7 +1266,8 @@ retroactively.
 - **Test mode is event-driven.** `{'test': true}` on the daily posts every guild's board to
   the test channel (`test_channel_id` in the event overrides the `TEST_CHANNEL_ID` env;
   `guild_id` filters); on the sticky it runs the test channel under a default config, with
-  any config field overridable straight from the event.
+  any config field overridable straight from the event. `{'test': true, 'leaderboard': true}`
+  posts every guild's leaderboard instead, whether or not it has a channel for one.
 - **Test mode never writes.** It reads the real table and parses the real scores channels, so
   the board it renders is exactly the live one, but no `DAY#` archive, aggregate, rotation or
   `last_posted_day` is touched. `write_day`'s `put_item` is unconditional, so a test parse
@@ -1174,8 +1276,9 @@ retroactively.
 - **`days_back` picks the scored day**, counting back from the guild's current day: `1` (the
   default, and the only value the schedule uses) is the closed day. `0` scores today so far —
   a preview, never persisted whether or not it is a test, because an open day must not be
-  archived. Fixtures: `tests/events/daily/scoreboard_test.json` and `scoreboard_today.json`;
-  either runs locally as `dotenv run -- python3 src/lambda_function.py <path>`.
+  archived. Fixtures: `tests/events/daily/scoreboard_test.json`, `scoreboard_today.json` and
+  `leaderboard_test.json`; each runs locally as
+  `dotenv run -- python3 src/lambda_function.py <path>`.
 
 ## Membership
 
@@ -1208,8 +1311,11 @@ once a minute for a sticky — each one landing in the logs as a `FAILED HTTPErr
 - Storage: a `DAY#` item is ≈1–3 KB per day per guild, ≈1 MB per year per guild, against
   25 GB of always-free storage.
 - Capacity: 5/5 provisioned covers the daily write burst, the per-minute sticky reads, and
-  interaction clicks, with burst credits absorbing spikes. Total provisioned capacity across
-  all tables must stay ≤ 25/25 to remain in the free tier.
+  interaction clicks, with burst credits absorbing spikes. The one large read is a whole
+  archive, for the leaderboard and `/stats`: about 90 units for two and a half years of
+  days, once per warm process for each new day. A live scores channel adds a small Query
+  for each player on the board to every pass that finds something new. Total provisioned
+  capacity across all tables must stay ≤ 25/25 to remain in the free tier.
 
 ## Rollups (planned)
 

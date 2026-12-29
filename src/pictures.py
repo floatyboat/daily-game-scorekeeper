@@ -1,0 +1,174 @@
+"""The bot's pictures as posts: what each one is called, what it says to whoever
+can't see it, the pings it can't make itself, and the channels that keep one up
+to date in place.
+"""
+import hashlib
+import textwrap
+from typing import Callable, NamedTuple
+
+import requests
+
+import store
+from boards import drawn, top_scores
+from draw import png
+from game_parser import MEDALS
+from history import SPECS, printed, short_date
+from leaderboard import leaderboard
+from scoreboard import (
+    DISCORD_API_BASE, FLAG_IS_COMPONENTS_V2, FLAG_SUPPRESS_NOTIFICATIONS, SCOREBOARD_FILE, Picture,
+    posted_picture, send,
+)
+from stats import Window, place
+from stats_card import stats_card
+
+LIVE_FILE, TOP_SCORES_FILE, LEADERBOARD_FILE, STATS_FILE = (
+    'live-scores.png', 'top-scores.png', 'leaderboard.png', 'stats.png')
+MAX_ALT = 1024      # characters in a picture's description
+
+
+def finished(file, alt, drawing, roster):
+    """A draw.Drawing as the Picture to send, with everybody's face in it."""
+    return Picture(file, textwrap.shorten(alt, MAX_ALT, placeholder='…'),
+                   png(drawing, roster.avatars(drawing.players)))
+
+
+# --- One day (a boards.Board) ---------------------------------------------------
+
+def scoreboard_picture(board, roster):
+    return finished(SCOREBOARD_FILE, _board_alt(board), drawn(board), roster)
+
+
+def top_scores_picture(board, roster, counted_only=False):
+    """boards.top_scores as a Picture, or None while there is nothing to show."""
+    drawing = top_scores(board, counted_only)
+    if drawing is None:
+        return None
+    said = [_said(board, level[0].game, level) for level in board.best(counted_only)]
+    return finished(TOP_SCORES_FILE, _alt('Top scores', board, said), drawing, roster)
+
+
+def _alt(title, board, parts):
+    return '. '.join(filter(None, [f'{title} for {short_date(board.day.day)}', *parts]))
+
+
+def _board_alt(board):
+    totals = board.day.totals
+    points = ', '.join(f'{board.name(uid)} {totals[uid]}'
+                       for uid in board.players if totals.get(uid))
+    return _alt('Scoreboard', board, [points, *(_said(board, game, board.day.games[game].values())
+                                                for game in board.counted + board.others)])
+
+
+def _said(board, game, results):
+    """'Wordle: Ana 2/6, Ben 4/6'."""
+    return f'{SPECS[game].title}: ' + ', '.join(
+        f'{board.name(r.uid)} {printed(r)}' for r in sorted(results, key=lambda r: r.place))
+
+
+def names_line(board):
+    """A mention of everyone on the board, to go under its picture, which can't
+    ping anybody: the podium in its medals, then the rest."""
+    totals = board.day.totals
+    places = {uid: place(totals[uid], totals.values()) for uid in board.players if totals.get(uid)}
+    podium = [' '.join([medal, *(f'<@{uid}>' for uid, spot in places.items() if spot == n)])
+              for n, medal in enumerate(MEDALS, 1) if n in places.values()]
+    rest = [f'<@{uid}>' for uid in board.players if places.get(uid, len(MEDALS) + 1) > len(MEDALS)]
+    return '\n'.join(filter(None, ['  '.join(podium), ' '.join(rest)]))
+
+
+# --- The long run ---------------------------------------------------------------
+
+def leaderboard_picture(days, end, roster, streak=0):
+    """leaderboard.leaderboard as a Picture, or None while it has nothing to show."""
+    drawing = leaderboard(days, end, roster.name, streak)
+    if drawing is None:
+        return None
+    points = ', '.join(f'{roster.name(s.uid)} {s.points}' for s in Window(days, end).standings
+                       if s.points)
+    return finished(LEADERBOARD_FILE, f'Leaderboard through {short_date(end)}. '
+                    f'Points in 30 days: {points}', drawing, roster)
+
+
+def stats_picture(days, end, today, uid, roster):
+    """stats_card.stats_card as a Picture, or None for somebody without a result."""
+    drawing = stats_card(days, end, today, uid, roster.name)
+    return drawing and finished(STATS_FILE, f"{roster.name(uid)}'s stats", drawing, roster)
+
+
+# --- The channels that keep a picture up to date --------------------------------
+
+class Showing(NamedTuple):
+    """What belongs in a channel's one message."""
+    key: str            # changes when the picture would
+    draw: Callable      # () -> the Picture, or None while there is none to draw
+
+
+def live_scores(session, board, roster, last_board):
+    """The Showing for the live scores channel, or None for leaving it as it is.
+    Today's board (a boards.Board) from its first result on, and until then the
+    picture of the last one posted: its message, or None for one that isn't
+    yesterday's."""
+    if board.day.games:
+        drawing = drawn(board)
+        faces = [roster.person(uid).face for uid in sorted(drawing.players)]
+        key = hashlib.sha256('\n'.join([drawing.body, *faces]).encode()).hexdigest()[:16]
+        return Showing(key, lambda: finished(LIVE_FILE, _board_alt(board), drawing, roster))
+    picture = posted_picture(last_board) if last_board else None
+    return picture and Showing(last_board['id'], lambda: _copied(session, picture))
+
+
+def _copied(session, picture):
+    """A posted picture, downloaded to go into another message. The address
+    comes out of a message, so the bot's token stays behind."""
+    response = session.get(picture.url, headers={'Authorization': None})
+    response.raise_for_status()
+    return Picture(LIVE_FILE, picture.alt, response.content)
+
+
+def keep_posted(session, cfg, field, showing):
+    """Keep the one message of a picture channel up to date. It is edited in
+    place, so it notifies nobody, follows its channel setting (field, a key of
+    store.KEPT_MESSAGES), and is taken down when that is cleared. Returns what
+    was done, for the log."""
+    gid, slot, channel = cfg['guild_id'], store.KEPT_MESSAGES[field], cfg[field]
+    was = cfg[slot]
+    if was and was['channel'] != channel:
+        session.delete(_message_url(was['channel'], was['message']))
+        store.swap_kept_message(gid, slot, was, None)
+        was = None
+    if not channel:
+        return 'taken down'
+    if showing is None or (was and was['shows'] == showing.key):
+        return 'unchanged'
+    picture = showing.draw()
+    if picture is None:
+        return 'nothing to show yet'
+    sent = _edit(session, was, picture) if was else None
+    did = 'updated' if sent else 'posted'
+    if not sent:
+        sent = post_silently(session, channel, picture)
+    now = {'channel': channel, 'message': sent['id'], 'shows': showing.key}
+    if not store.swap_kept_message(gid, slot, was, now) and did == 'posted':
+        session.delete(_message_url(channel, sent['id']))
+        return 'left to the run that posted first'
+    return did
+
+
+def post_silently(session, channel_id, picture):
+    return send(session, 'POST', f'{DISCORD_API_BASE}/channels/{channel_id}/messages',
+                {'flags': FLAG_IS_COMPONENTS_V2 | FLAG_SUPPRESS_NOTIFICATIONS}, picture)
+
+
+def _message_url(channel_id, message_id):
+    return f'{DISCORD_API_BASE}/channels/{channel_id}/messages/{message_id}'
+
+
+def _edit(session, was, picture):
+    """The kept message with a new picture in it, or None when it is gone."""
+    try:
+        return send(session, 'PATCH', _message_url(was['channel'], was['message']),
+                    {'flags': FLAG_IS_COMPONENTS_V2}, picture)
+    except requests.HTTPError as e:
+        if e.response.status_code != 404:
+            raise
+        return None

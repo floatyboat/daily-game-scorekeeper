@@ -53,7 +53,7 @@ COMMANDS = [
         # Personal and read-only: no permission gate, no options, and the reply
         # is ephemeral, so a server full of people running it stays quiet.
         'name': 'stats',
-        'description': 'Your own streaks — overall and game by game',
+        'description': 'Your own record here: medals, wins, rivals and streaks',
         'type': CHAT_INPUT,
     },
     {

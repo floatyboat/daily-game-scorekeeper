@@ -9,20 +9,19 @@ from zoneinfo import ZoneInfo
 from collections import defaultdict
 
 from game_parser import (
-    compute_puzzle_numbers, build_games, top_game_buttons,
-    match_message, make_timestamp_checker, shown_streak,
-    performance_tier, place_at_post, result_reactions, CHAMPION_EMOJI, WORDLE_BOT_ID,
+    top_game_buttons, shown_streak, performance_tier, place_at_post, result_reactions,
+    CHAMPION_EMOJI, WORDLE_BOT_ID,
 )
 from scoreboard import (
     DISCORD_API_BASE, FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS,
     make_session, fetch_messages, fetch_channels, fetch_day, merged, reference_date,
-    is_scoreboard_message,
-    is_sticky_message, is_wordle_recap, build_avatar_pool, safe_guild_id,
-    by_participation, gather_streaks, guild_aggs, player_aggs_loader, send_commentary,
-    GAMES_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
-    STICKY_HEADING,
+    is_scoreboard_message, is_sticky_message, is_wordle_recap, safe_guild_id,
+    guild_aggs, send_commentary,
+    GAMES_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID, STICKY_HEADING,
 )
 import commentary
+from pictures import keep_posted, live_scores, post_silently
+from server_day import read_day
 import store
 
 # Global bot identity only -- per-server settings come from each guild's
@@ -108,20 +107,22 @@ def suppress_embeds(message):
     return r.ok
 
 
-def strip_previews(shares, games, keep_first):
+def strip_previews(posts, games, keep_first):
     """Strip the link previews off the day's results in `games`, the ones the
     server has Strip link previews on for. Returns how many went.
 
-    shares is every (msg, game_key) the pass matched, newest first as fetched.
+    posts is every scoreboard.Posted the pass matched, newest first as fetched.
     With keep_first (the server's Keep the day's first preview), each game's
     earliest result, in whichever scores channel, is left as it was posted.
     That is the earliest of them all, not of those still showing a preview, so
     stripping the rest never makes a later one the first.
     """
+    # Once a message: a Wordle app grid lists several players.
+    posts = {post.msg['id']: post for post in posts}.values()
     # Newest first, so the last id a game is given is its earliest result's.
-    kept = {game_key: msg['id'] for msg, game_key in shares} if keep_first else {}
-    return sum(suppress_embeds(msg) for msg, game_key in shares
-               if game_key in games and msg['id'] != kept.get(game_key))
+    kept = {post.game: post.msg['id'] for post in posts} if keep_first else {}
+    return sum(suppress_embeds(post.msg) for post in posts
+               if post.game in games and post.msg['id'] != kept.get(post.game))
 
 
 # Reactions only go on results this fresh. Longer than PROBE_MAX_AGE on
@@ -138,8 +139,8 @@ def react_to_results(posts, games, now, react_keys=None):
     """React to fresh results with how they went and where they placed, each in
     the scores channel it was posted in.
 
-    posts is every (msg, game_key, user_id, score) the pass matched, newest
-    first as fetched, and games the day's games with this parse's totals. They
+    posts is every scoreboard.Posted the pass matched, newest first as fetched,
+    and games the day's games with this parse's totals. They
     are walked oldest first, so a result's place counts only what was already
     in when it was posted, wherever it was posted, and only a player's first
     result in a game counts -- the one the board keeps -- so a repost gets
@@ -164,7 +165,7 @@ def react_to_results(posts, games, now, react_keys=None):
             parts.append(f'missing Add Reactions in {len(refused)} channel(s)')
         return ', '.join(parts + [stop] if stop else parts)
 
-    for msg, game_key, uid, score in reversed(posts):
+    for msg, game_key, uid, score, _ in reversed(posts):
         game = by_key.get(game_key)
         earlier = seen[game_key]
         if game is None or uid in earlier:
@@ -211,10 +212,20 @@ def find_stickies(messages):
     return [m for m in messages if is_sticky_message(m, DISCORD_BOT_ID)]
 
 
-def board_link(channel_id, messages):
-    """A link to the newest board among `messages`, the board channel's, or
-    None when none of them is one."""
-    board = next((m for m in messages if is_scoreboard_message(m)), None)
+def yesterdays_board(cfg, by_channel, today_day, force=False):
+    """The message with yesterday's board, or None until it has posted: between
+    day start and post hour the newest is still the board for the day before
+    THAT, and with the board paused it would only ever be a stale day. force
+    (test runs) skips the timing check like every other timing gate."""
+    posted = (cfg['last_posted_day'] or '') >= store.prev_day_str(today_day)
+    if not (cfg['daily_enabled'] and (posted or force)):
+        return None
+    return next((m for m in by_channel.get(cfg[store.BOARD_CHANNEL], ())
+                 if is_scoreboard_message(m)), None)
+
+
+def board_link(channel_id, board):
+    """A link to a board's message in channel_id, or None without one."""
     # Discord's client routes by channel_id/message_id; the guild slot accepts
     # @me even for guild messages.
     return f'https://discord.com/channels/@me/{channel_id}/{board["id"]}' if board else None
@@ -316,7 +327,7 @@ def update_sticky(channel_id, channel_messages, results, server_streak=0,
     have since reordered (or an admin has resized in /setup).
 
     yesterday_url is the board the Yesterday button opens, or None for no
-    button (see run_guild for when there is one).
+    button (see yesterdays_board for when there is one).
 
     Otherwise delete *every* existing sticky before posting a fresh one. The
     morning scoreboard de-positions the sticky and staleness forces a repost; a
@@ -352,18 +363,15 @@ def update_sticky(channel_id, channel_messages, results, server_streak=0,
     return 'collapsed' if len(stickies) > 1 else 'reposted'
 
 
-def run_commentary(cfg, now_local, day, messages, results, puzzle_numbers, posts,
-                   streaks, force):
+def run_commentary(so_far, now_local, force):
     """One STICKY-cadence commentary pass over what run_guild has already
-    parsed (commentary.py decides; this is the I/O around it), posting where
+    read (commentary.py decides; this is the I/O around it), posting where
     the post says: a reply beside the result it answers, anything else in the
     sticky's channel. Test runs (force) read the real state but record
     nothing. Returns a note, and the message it posted or None."""
-    gid = cfg['guild_id']
-    state = store.get_commentary(gid, day)
-    tick = commentary.make_tick(cfg, now_local, messages, results, puzzle_numbers, posts,
-                                streaks, guild_aggs(gid), player_aggs_loader(gid), state,
-                                DISCORD_BOT_ID)
+    gid, day = so_far.cfg['guild_id'], so_far.day
+    tick = commentary.make_tick(so_far, now_local, guild_aggs(gid),
+                                store.get_commentary(gid, day), DISCORD_BOT_ID)
     post = commentary.evaluate(tick, commentary.STICKY)
     if not post:
         return f"commentary: {commentary.blocked(tick) or 'quiet'}", None
@@ -421,20 +429,101 @@ def delete_recaps(by_channel):
     return deleted
 
 
+def run_sticky(so_far, by_channel, board, now_local, force):
+    """The sticky's part of a pass: react to each of the day's results and strip
+    its link preview where it was posted, say what the commentary has to say
+    about it, and settle the sticky in the one channel of them it lives in.
+    board is yesterdays_board. Returns (what became of the sticky, notes)."""
+    cfg, results, posts = so_far.cfg, so_far.results, so_far.parse.posts
+    sticky = store.sticky_channel(cfg)
+    strip = set(store.games_with(cfg, store.STRIP_PREVIEWS))
+    suppressed = strip_previews(posts, strip, cfg['keep_first_preview'])
+
+    # What the sticky advertises: the games that actually score today and are
+    # on /play, in the app-wide order, with the same labels /play uses.
+    rotation = so_far.rotation
+    play = set(store.games_with(cfg, store.PLAY))
+    playable = [g for g in so_far.games
+                if g.key in play and (rotation is None or g.key in rotation)]
+
+    # The game row: today's games as buttons, playable without opening
+    # anything. sticky_games is 0 by default, and then the ordering pass never
+    # runs -- a guild that doesn't want the row pays nothing to rank games for
+    # it. Whatever lands here is exactly what the /play list leaves out
+    # (sticky_row_games is the shared definition), so the sticky and /play
+    # partition the roster between them instead of repeating it.
+    game_buttons = top_game_buttons(playable, results, so_far.streaks, cfg['sticky_games'])
+
+    # Commentary at the sticky cadence: the kinds that answer a result as it
+    # lands (a first result, a lead change, a clean sweep) post from here,
+    # within a minute of the message that caused them. Its own try/except: a
+    # commentary failure must never cost the channel its sticky.
+    notes = []
+    if cfg['commentary_enabled'] and commentary.enabled_triggers(cfg, commentary.STICKY):
+        try:
+            said, sent = run_commentary(so_far, now_local, force)
+            notes.append(said)
+            if sent:
+                # At the head of its channel's messages, so the passes below see
+                # the channels as they now are: the sticky settles beneath a post
+                # in its own, and the probe takes a reply elsewhere as the newest.
+                by_channel.setdefault(sent['channel_id'], []).insert(0, sent)
+        except Exception as e:
+            traceback.print_exc()
+            notes.append(f'commentary FAILED {type(e).__name__}: {e}')
+
+    # The server-wide streak flair, bare fire+number at the end of the content
+    # line, is kept alive today (live +1) or still extendable from yesterday.
+    # Fail-open: no store, no flair.
+    action = update_sticky(sticky, by_channel.get(sticky, []), results,
+                           (so_far.streaks or {}).get('server', 0),
+                           yesterday_url=board_link(cfg[store.BOARD_CHANNEL], board),
+                           game_buttons=game_buttons,
+                           crown=current_crown(cfg, so_far.day))
+
+    # Reactions once the sticky has settled: they move no message, so they
+    # can't unsettle it, and a slow or rate-limited one can't hold it up. Own
+    # try/except, like the commentary's.
+    if cfg['reactions_enabled']:
+        try:
+            notes.append(react_to_results(posts, so_far.games, now_local,
+                                          set(store.games_with(cfg, store.REACTIONS))))
+        except Exception as e:
+            traceback.print_exc()
+            notes.append(f'reactions FAILED {type(e).__name__}: {e}')
+    if strip:
+        notes.append(f'embeds suppressed: {suppressed}')
+    return action, notes
+
+
+def run_live_scores(so_far, board, force):
+    """The live scores channel's part of a pass: its picture kept on today so
+    far, or taken down once the channel is cleared. board is yesterdays_board.
+    Test runs post the picture and record nothing. Returns a note."""
+    cfg = so_far.cfg
+    channel = cfg[store.LIVE_CHANNEL]
+    showing = live_scores(_session, so_far.board(), so_far.roster, board) if channel else None
+    if not force:
+        return f'live scores: {keep_posted(_session, cfg, store.LIVE_CHANNEL, showing)}'
+    if showing is None:
+        return 'live scores: nothing to show yet'
+    post_silently(_session, channel, showing.draw())
+    return 'live scores: posted'
+
+
 def run_guild(cfg, force=False):
-    """One guild's sticky pass: parse today's plays across its scores channels,
-    react to each result and strip its link preview where it was posted, and
-    settle the sticky in the one channel of them it lives in.
+    """One guild's pass: read today so far across its scores channels, once, for
+    whichever it has of the sticky, with all that rides on its pass, and the
+    live scores channel.
 
     Runs around the clock. The day it tracks is whichever one reference_date
     says is open, so the sticky rolls over at the guild's DAY START -- back to
     "No scores yet today", then counting the new day live -- rather than
     waiting for the board hours later at post hour. A guild whose post hour is
     later therefore has a window each morning where the day has rolled but
-    yesterday's board has not posted yet; the only thing in the sticky that
-    depends on the board is the Yesterday link, and it gates itself below.
+    yesterday's board has not posted yet, and what shows that board waits for
+    it (yesterdays_board).
     """
-    sticky, board = store.sticky_channel(cfg), cfg[store.BOARD_CHANNEL]
     channels = store.input_channels(cfg)
     tz = ZoneInfo(cfg['timezone'])
     now_local = datetime.now(tz)
@@ -449,10 +538,12 @@ def run_guild(cfg, force=False):
     # the full fetches, the regex pass, and the streak read are all skipped.
     # Bounded by PROBE_MAX_AGE so what a head probe can't see (an edit or
     # deletion of an older message, a changed avatar) still heals within
-    # minutes rather than waiting on the next new message.
+    # minutes rather than waiting on the next new message. The record of a
+    # picture's message isn't a setting: the pass that writes it has settled.
     gid = cfg['guild_id']
     today_day = store.day_str(today)
-    fingerprint = f"{today_day} {json.dumps(cfg, sort_keys=True, default=str)}"
+    settings = {k: v for k, v in cfg.items() if k not in store.KEPT_MESSAGES.values()}
+    fingerprint = f"{today_day} {json.dumps(settings, sort_keys=True, default=str)}"
     state = None if force else _probe_state.get(gid)
     if state and state['fingerprint'] == fingerprint \
             and state['expires'] > time.monotonic() \
@@ -460,127 +551,47 @@ def run_guild(cfg, force=False):
         return PROBE_UNCHANGED
     _probe_state.pop(gid, None)
 
-    rotation = store.current_rotation(cfg, today_day)
-    puzzle_numbers = compute_puzzle_numbers(today)
-    counted = store.counted_games(cfg)
-    games = by_participation(gid, today, build_games(puzzle_numbers, counted))
-    strip = set(store.games_with(cfg, store.STRIP_PREVIEWS))
-    checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
-                                     cfg['time_window_hours'])
-
     by_channel = fetch_day(_session, channels, today, tz, cfg['hours_after_midnight'])
-    recaps_deleted = delete_recaps(by_channel) if cfg['delete_wordle_recap'] else 0
-    messages = merged(by_channel)
+    has_sticky, notes = cfg['sticky_enabled'], []
+    if has_sticky and cfg['delete_wordle_recap']:
+        notes.append(f'recaps deleted: {delete_recaps(by_channel)}')
+    so_far = read_day(_session, cfg, today, merged(by_channel))
+    board = yesterdays_board(cfg, by_channel, today_day, force)
 
-    avatar_pool = build_avatar_pool(_session, messages, checker, cfg['guild_id'])
-
-    results = defaultdict(dict)
-    posts = []      # (msg, game_key, uid, score) per entry, for reactions and commentary
-    shares = []     # (msg, game_key) per message, for link stripping
-    for msg in messages:
-        entries = match_message(msg, games, checker, avatar_hashes=avatar_pool)
-        if not entries:
-            continue
-        # One game per message: a Wordle app grid lists several players, but
-        # every one of them is a Wordle result.
-        shares.append((msg, entries[0][0]))
-        for game_key, score, metadata, uid_override in entries:
-            user_id = uid_override or msg.get('interaction_metadata', {}).get('user', {}).get('id') or msg['author']['id']
-            results[game_key][user_id] = score
-            puzzle_numbers.update(metadata)
-            posts.append((msg, game_key, user_id, score))
-    suppressed = strip_previews(shares, strip, cfg['keep_first_preview'])
-
-    # Server-wide streak flair, bare fire+number at the end of the content
-    # line -- kept alive today (live +1) or still extendable from yesterday.
-    # Fail-open: no store, no flair.
-    streaks = gather_streaks(cfg['guild_id'], today, results, games,
-                             cfg['minimum_players'])
-    server_streak = (streaks or {}).get('server', 0)
-
-    # What the sticky advertises: the games that actually score today and are
-    # on /play, in the app-wide order, with the same labels /play uses.
-    rot = set(rotation) if rotation is not None else None
-    play = set(store.games_with(cfg, store.PLAY))
-    playable = [g for g in games if g.key in play and (rot is None or g.key in rot)]
-
-    # The game row: today's games as buttons, playable without opening
-    # anything. sticky_games is 0 by default, and then the ordering pass never
-    # runs -- a guild that doesn't want the row pays nothing to rank games for
-    # it. Whatever lands here is exactly what the /play list leaves out
-    # (sticky_row_games is the shared definition), so the sticky and /play
-    # partition the roster between them instead of repeating it.
-    game_buttons = top_game_buttons(playable, results, streaks, cfg['sticky_games'])
-
-    # Commentary at the sticky cadence: the kinds that answer a result as it
-    # lands (a first result, a lead change, a clean sweep) post from here,
-    # within a minute of the message that caused them. Its own try/except: a
-    # commentary failure must never cost the channel its sticky.
-    notes = []
-    if cfg['commentary_enabled'] and commentary.enabled_triggers(cfg, commentary.STICKY):
+    action = 'no sticky'
+    if has_sticky:
+        action, said = run_sticky(so_far, by_channel, board, now_local, force)
+        notes = said + notes
+    if cfg[store.LIVE_CHANNEL] or cfg['live_message']:
+        # Its own try/except: it must never cost the channel its sticky, nor
+        # keep the pass from settling. One that failed is tried again when the
+        # next result comes in, or the probe expires.
         try:
-            said, sent = run_commentary(cfg, now_local, today_day, messages, results,
-                                        puzzle_numbers, posts, streaks, force)
-            notes.append(said)
-            if sent:
-                # At the head of its channel's messages, so the passes below see
-                # the channels as they now are: the sticky settles beneath a post
-                # in its own, and the probe takes a reply elsewhere as the newest.
-                by_channel.setdefault(sent['channel_id'], []).insert(0, sent)
+            notes.append(run_live_scores(so_far, board, force))
         except Exception as e:
             traceback.print_exc()
-            notes.append(f'commentary FAILED {type(e).__name__}: {e}')
-
-    # Yesterday links the newest board in the board channel, which only covers
-    # the day before this one once today's board has posted -- between day
-    # start and post hour it is still the board for the day before THAT. Drop
-    # the button rather than mislabel it; the next pass picks it up, since
-    # last_posted_day rides in the probe fingerprint. With the board paused
-    # there is no button at all: the freshest board would only ever be a stale
-    # day. force (test runs) skips the timing check like every other timing gate.
-    posted_yesterday = (cfg['last_posted_day'] or '') >= store.prev_day_str(today_day)
-    yesterday_url = (board_link(board, by_channel.get(board, ()))
-                     if cfg['daily_enabled'] and (force or posted_yesterday) else None)
-    action = update_sticky(sticky, by_channel.get(sticky, []), results, server_streak,
-                           yesterday_url=yesterday_url,
-                           game_buttons=game_buttons,
-                           crown=current_crown(cfg, today_day))
-    if action == 'unchanged' and not force:
+            notes.append(f'live scores FAILED {type(e).__name__}: {e}')
+    if not force and action in ('unchanged', 'no sticky'):
         # 'unchanged' guarantees the sticky's channel ends on the single,
         # settled sticky.
         _probe_state[gid] = {'fingerprint': fingerprint,
                              'newest': newest_ids(by_channel),
                              'expires': time.monotonic() + PROBE_MAX_AGE}
-
-    # Reactions once the sticky has settled: they move no message, so they
-    # can't unsettle it, and a slow or rate-limited one can't hold it up. Own
-    # try/except, like the commentary's. The games are rebuilt off this
-    # parse, so bandle and minute cryptic carry the totals their shares gave.
-    if cfg['reactions_enabled']:
-        try:
-            notes.append(react_to_results(
-                posts, build_games(puzzle_numbers, counted), now_local,
-                set(store.games_with(cfg, store.REACTIONS))))
-        except Exception as e:
-            traceback.print_exc()
-            notes.append(f'reactions FAILED {type(e).__name__}: {e}')
-    if strip:
-        notes.append(f'embeds suppressed: {suppressed}')
-    if cfg['delete_wordle_recap']:
-        notes.append(f'recaps deleted: {recaps_deleted}')
     note = f' ({", ".join(notes)})' if notes else ''
     return f'{action}{note}'
 
 
 def lambda_handler(event, context):
-    """Frequent tick: settle the sticky for every guild with one enabled.
+    """Frequent tick: settle the sticky and update the live scores for every
+    guild with either.
 
     The guild list comes from the table each invocation, so onboarding a
     server (/setup) needs no deploy or schedule change. Test events operate on
     the test channel with a default config so local runs never touch real user
     messages: {'test': true} plus optional 'channel_id' (the board channel, and
     so the sticky's) and any config-field overrides (e.g. 'daily_enabled':
-    false to preview the linkless sticky).
+    false to preview the linkless sticky, or 'live_channel_id' for the live
+    scores).
     """
     event = event if isinstance(event, dict) else {}
 
@@ -601,9 +612,10 @@ def lambda_handler(event, context):
 
     # missing_since: the bot is not in that guild any more (the daily lambda's
     # hourly reconcile decides this), so there is nothing here to post into.
+    # live_message: a live scores channel since cleared still has its picture up.
     configs = [cfg for cfg in store.all_configs()
-               if cfg['sticky_enabled'] and cfg[store.BOARD_CHANNEL]
-               and not cfg['missing_since']]
+               if (cfg['sticky_enabled'] or cfg[store.LIVE_CHANNEL] or cfg['live_message'])
+               and cfg[store.BOARD_CHANNEL] and not cfg['missing_since']]
     # A different starting guild each minute: if a run ever runs out of time,
     # the deferral below lands on different guilds each tick instead of
     # deterministically starving the tail of the partition order.
@@ -637,7 +649,7 @@ def lambda_handler(event, context):
             print(f'guild {gid}: {summary[gid]} ({time.monotonic() - started:.1f}s)')
 
     if not summary:
-        summary = 'no guilds with a sticky to run'
+        summary = 'no guilds with a sticky or live scores to run'
     return {'statusCode': 200, 'body': json.dumps(summary)}
 
 

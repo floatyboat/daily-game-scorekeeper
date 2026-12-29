@@ -6,12 +6,12 @@ on:
   workflow_dispatch:
   push:
     branches: [ master ]
+    # All of src/ but what only the other two functions run.
     paths:
-      - 'src/sticky_lambda.py'
-      - 'src/game_parser.py'
-      - 'src/scoreboard.py'
-      - 'src/store.py'
-      - 'src/commentary.py'
+      - 'src/**'
+      - '!src/lambda_function.py'
+      - '!src/interaction_lambda.py'
+      - '!src/setup_panel.py'
       - '.github/workflows/deploy-sticky.yml'
 
 jobs:
@@ -22,7 +22,8 @@ jobs:
     env:
       AWS_DEFAULT_REGION: us-east-1
       LAMBDA_FUNCTION_NAME: daily-game-sticky
-      FILE_NAME: sticky_lambda.py
+      HANDLER_MODULE: sticky_lambda
+      BUILD_IMAGE: public.ecr.aws/sam/build-python3.14:latest
 
     steps:
     - name: Checkout code
@@ -40,26 +41,18 @@ jobs:
         # python-dateutil is bundled because game_parser imports it directly and
         # must not depend on the runtime's bundled boto3 vendoring a copy.
         echo "Installing dependencies in Lambda-compatible container..."
-        docker run --rm -v "$PWD":/var/task public.ecr.aws/sam/build-python3.14:latest \
-          bash -c "pip install requests Pillow python-dateutil -t /var/task/package/"
-        cd package && zip -r ../function.zip . && cd ..
-        # -j flattens src/ away: the handler is "<module>.lambda_handler", so
-        # these modules must sit at the zip root, not under src/.
-        zip -j function.zip src/${{ env.FILE_NAME }} src/game_parser.py src/scoreboard.py src/store.py src/commentary.py
+        docker run --rm -v "$PWD":/var/task "$BUILD_IMAGE" pip install -t /var/task/package/ \
+          requests Pillow python-dateutil "resvg-py~=0.6.0" fonttools
+        # Both go at the zip root: the handler is "<module>.lambda_handler", so
+        # the modules can't sit under src/, and draw.py has fonts/ beside it.
+        (cd package && zip -qr ../function.zip .)
+        (cd src && zip -qr ../function.zip .)
         echo "Package created: $(ls -lh function.zip | awk '{print $5}')"
 
-        echo "Verifying handler modules and vendored deps are at the zip root..."
-        python3 - "$FILE_NAME" <<'PY'
-        import sys, zipfile
-        roots = {n.split("/")[0] for n in zipfile.ZipFile("function.zip").namelist()}
-        modules = {sys.argv[1], "game_parser.py", "scoreboard.py", "store.py", "commentary.py"}
-        deps = {"requests", "dateutil", "PIL"}
-        missing = sorted((modules | deps) - roots)
-        if missing:
-            print(f"::error::missing from zip root: {', '.join(missing)}")
-            sys.exit(1)
-        print(f"zip root OK: {len(modules)} modules + {len(deps)} vendored deps")
-        PY
+        echo "Importing the handler and drawing a page, from the zip alone..."
+        unzip -q function.zip -d built
+        docker run --rm -v "$PWD/built":/var/task -w /var/task "$BUILD_IMAGE" python3 -c \
+          "import $HANDLER_MODULE, draw; draw.png(draw.card('Scoreboard', '', '', 0, streak=1), {})"
 
     - name: Deploy to Lambda
       run: |
