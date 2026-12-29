@@ -18,7 +18,7 @@ from scoreboard import (
     MAX_ACTION_ROWS, CHANNEL_NEEDS,
 )
 import commentary
-from pictures import (Showing, headline, keep_posted, names_line, post_silently,
+from pictures import (Showing, headline, keep_posted, names_line, post_pinging, post_silently,
                       scoreboard_picture)
 from server_day import read_day, server_leaderboard
 import store
@@ -44,16 +44,11 @@ def post_board(channel_id, covered, live=False):
     nobody. A day with nothing to draw goes out in words, and so does one whose
     picture can't be drawn or is turned away, so a server gets its board either
     way. live says the day is still open."""
-    def post(components, picture=None, over=()):
-        return send(_session, 'POST', f'{DISCORD_API_BASE}/channels/{channel_id}/messages',
-                    {'components': components, 'flags': FLAG_IS_COMPONENTS_V2,
-                     'allowed_mentions': {'parse': ['users']}}, picture, over)
     try:
         board = covered.board(closed=not live)
         if board.day.games:
-            title = f'### {headline(board, *covered.crown)}'
-            return post([{'type': 10, 'content': names_line(board)}],
-                        scoreboard_picture(board, covered.roster), [{'type': 10, 'content': title}])
+            return post_pinging(_session, channel_id, scoreboard_picture(board, covered.roster),
+                                headline(board, *covered.crown), names_line(board))
     except Exception as e:
         # A board that may have landed isn't posted again here: the next tick
         # looks for it first (scoreboard_posted_today).
@@ -61,7 +56,9 @@ def post_board(channel_id, covered, live=False):
             raise
         traceback.print_exc()
         print('board: no picture of it, posting it in words')
-    return post(covered.text_board(live=live))
+    return send(_session, 'POST', f'{DISCORD_API_BASE}/channels/{channel_id}/messages',
+                {'components': covered.text_board(live=live), 'flags': FLAG_IS_COMPONENTS_V2,
+                 'allowed_mentions': {'parse': ['users']}})
 
 
 def list_pins(channel_id):
@@ -233,12 +230,12 @@ def scoreboard_posted_today(board_messages, tz, now_local):
 
     Belt and braces under the hourly schedule: last_posted_day is the primary
     gate, this catches a marker lost to a partial failure (or a manual post)
-    by looking for a components-v2 scoreboard posted today, guild-local, among
-    the board channel's newest messages -- already read, since results posted
-    there count too.
+    by looking for a scoreboard posted today, guild-local, among the board
+    channel's newest messages -- already read, since results posted there
+    count too.
     """
     for msg in board_messages[:10]:
-        if not is_scoreboard_message(msg):
+        if not is_scoreboard_message(msg, DISCORD_BOT_ID):
             continue
         if datetime.fromisoformat(msg['timestamp']).astimezone(tz).date() == now_local.date():
             return True

@@ -640,21 +640,26 @@ class Picture(NamedTuple):
     image: bytes
 
 
-def send(session, method, url, payload, picture=None, over=()):
+def gallery(picture):
+    """The component that shows a picture in a Components V2 message."""
+    return {'type': 12, 'items': [{'media': {'url': f'attachment://{picture.file}'},
+                                   'description': picture.alt}]}
+
+
+def send(session, method, url, payload, picture=None):
     """One message to Discord, new (POST) or in place of what is there (PATCH);
-    returns the message. A picture goes on top, over the payload's components and
-    under the ones in `over`. One Discord turns down raises an HTTPError with its
-    reason, and without the address, which for a reply to an interaction holds
-    that one's token."""
+    returns the message. A picture goes below the text of an ordinary message, and
+    on top of a Components V2 one unless its components give it a place (gallery).
+    One Discord turns down raises an HTTPError with its reason, and without the
+    address, which for a reply to an interaction holds that one's token."""
     if picture is None:
         response = session.request(method, url, json=payload)
     else:
-        shown = {'media': {'url': f'attachment://{picture.file}'}, 'description': picture.alt}
-        payload = {**payload,
-                   'components': [*over, {'type': 12, 'items': [shown]},   # media gallery
-                                  *payload.get('components', ())],
-                   'attachments': [{'id': 0, 'filename': picture.file,
-                                    'description': picture.alt}]}
+        payload = {**payload, 'attachments': [{'id': 0, 'filename': picture.file,
+                                               'description': picture.alt}]}
+        if payload.get('flags', 0) & FLAG_IS_COMPONENTS_V2:
+            shown, components = gallery(picture), payload.get('components', [])
+            payload['components'] = components if shown in components else [shown, *components]
         # The session's own Content-Type gives way to the upload's, which names
         # the boundary between its parts.
         response = session.request(method, url, data={'payload_json': json.dumps(payload)},
@@ -674,27 +679,32 @@ class PostedPicture(NamedTuple):
 
 
 def posted_picture(msg):
-    """The PostedPicture in a message of the bot's, or None."""
-    gallery = next((c for c in msg.get('components') or () if c.get('type') == 12), None)
-    if not gallery:
+    """The PostedPicture in a message of the bot's, or None: the one its components
+    show, or in an ordinary message the one attached to it."""
+    items = next((c['items'] for c in msg.get('components') or () if c.get('type') == 12), None)
+    if items:
+        shown = items[0]
+        url = shown['media']['url']
+    elif msg.get('attachments'):
+        shown = msg['attachments'][0]
+        url = shown['url']
+    else:
         return None
-    shown = gallery['items'][0]
-    url = shown['media']['url']
     return PostedPicture(urlsplit(url).path.rsplit('/', 1)[-1], shown.get('description') or '', url)
 
 
-def is_scoreboard_message(msg, bot_id=None):
-    """True for a posted daily board: a Components V2 message with the board's
-    picture in it, or when it went out in words, one that opens with its heading.
+def _by_bot(msg, bot_id):
+    """True for one of this bot's own messages, or without its id, any bot's."""
+    author = msg.get('author') or {}
+    return author.get('id') == str(bot_id) if bot_id else bool(author.get('bot'))
 
-    bot_id narrows the match to this bot's own boards, the same way
-    is_sticky_message does. The pin pruner needs that stricter test because it
-    unpins what it matches. The dedup callers pass nothing: a board is a board
-    there, whoever posted it.
+
+def is_scoreboard_message(msg, bot_id=None):
+    """True for one of the bot's own daily boards: a message with the board's
+    picture in it, or when it went out in words, one that opens with its heading.
+    Anybody can attach a file of that name, so whose message it is counts too.
     """
-    if not (msg.get('flags') or 0) & FLAG_IS_COMPONENTS_V2:
-        return False
-    if bot_id and (msg.get('author') or {}).get('id') != str(bot_id):
+    if not _by_bot(msg, bot_id):
         return False
     picture = posted_picture(msg)
     if picture:
@@ -758,11 +768,7 @@ def is_sticky_message(msg, bot_id=None):
     this single definition rather than each carrying its own idea of what a
     sticky looks like.
     """
-    author = msg.get('author') or {}
-    if bot_id:
-        if author.get('id') != str(bot_id):
-            return False
-    elif not author.get('bot'):
+    if not _by_bot(msg, bot_id):
         return False
     for row in (msg.get('components') or []):
         for c in row.get('components', []):

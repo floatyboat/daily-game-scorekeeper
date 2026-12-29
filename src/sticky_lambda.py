@@ -222,7 +222,7 @@ def yesterdays_board(cfg, by_channel, today_day, force=False):
     if not (cfg['daily_enabled'] and (posted or force)):
         return None
     return next((m for m in by_channel.get(cfg[store.BOARD_CHANNEL], ())
-                 if is_scoreboard_message(m)), None)
+                 if is_scoreboard_message(m, DISCORD_BOT_ID)), None)
 
 
 def board_link(channel_id, board):
