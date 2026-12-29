@@ -508,11 +508,17 @@ def ensure_function(cv, lam, fn, cfg, role_arn):
             env[key] = value
 
     if cfg is None:
+        # The command is for an admin's shell, which has no bootstrap_zip: it makes a
+        # placeholder of its own, and gives a role created a line before it time to
+        # become assumable. The env is left out, as it holds the bot's token: the
+        # next run of this script sets it.
+        module = fn.handler.split('.')[0]
         created = cv.do(
             f'create {fn.name} ({fn.runtime}, {fn.timeout}s, {fn.memory}MB, '
             f'placeholder code)',
             lambda: create_function_with_retry(lam, fn, role_arn, env),
-            f'aws lambda create-function --function-name {fn.name} '
+            f'echo > {module}.py && python3 -m zipfile -c placeholder.zip {module}.py '
+            f'&& sleep 15 && aws lambda create-function --function-name {fn.name} '
             f'--runtime {fn.runtime} --handler {fn.handler} --role {role_arn} '
             f'--timeout {fn.timeout} --memory-size {fn.memory} '
             f'--zip-file fileb://placeholder.zip --region {REGION}')
