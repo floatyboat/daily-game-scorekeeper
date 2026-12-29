@@ -61,6 +61,15 @@ def _percents(rates):
     return {r.uid: percent(r.share) for r in rates}
 
 
+def games_won(w, least):
+    """{uid: how many games they have won}. Where the server has only ever played
+    one game those are the days they won, which are always beside it, so there it
+    is how much of the time, for whoever has played `least` times."""
+    if len(w.games) == 1:
+        return _percents(w.game_rates(least))
+    return {uid: f'{n:,}' for uid, n in w.games_won().items()}
+
+
 def _count(x, y, n, size, weight, anchor):
     """A number in a table, or a dim dash where there is none."""
     if not n:
@@ -349,9 +358,8 @@ def careers(w, rows, name, game=None):
     held = Counter(uid for _, holders in w.records.values() for uid in holders)
     crowns = [s.medals[1] for s in w.standings]
     # Each by how far it stands from the right, and left out while it has nothing in it.
-    # Where there has only been one game, its wins are the days won: the share says more.
     columns = [column for column in (
-        (236, 'Games won', _percents(w.game_rates(20)) if len(w.games) == 1 else w.games_won()),
+        (236, 'Games won', games_won(w, 20)),
         (172, 'Results', Counter(r.uid for r in w.results)),
         (114, '🔥 Longest', longest(w.runs())), (57, '🏆 Longest', longest(w.reigns[0])),
         (0, 'Average', {s.uid: w.average(s.uid, game) for s in rows}) if game else

@@ -1,7 +1,8 @@
 """A player's own card, what /stats answers with: everything they have done here.
 
-Its games are in the order the player plays them most and not in the server's
-own, because this page is about one person, and its streaks are longest first.
+Its games aren't in the server's order, because this page is about one person:
+the ones they have won most come first, and so do the longest streaks. Of two
+that are level, the one they play more does.
 """
 from collections import Counter
 
@@ -9,13 +10,12 @@ from draw import (GOLD, HEAD, MUTED, RED, STEEL, TEAL, TEXT, WIDTH, Tray, bar, c
                   face, flame, measure, shrunk, split_bar, text, tray_name, trays)
 from game_parser import HIGHER_IS_BETTER
 from history import SPECS, number, show_average
-from leaderboard import all_time, percent, streak_name
+from leaderboard import all_time, games_won, streak_name
 from stats import day_before, longest
 
 WIDE = 1090                       # a card with three trays side by side
 ROW = 24
 FEW = 5                           # rows the lower trays may take however little has been played
-CONTESTED = 10                    # times a game takes to have a rate of games won
 
 
 def stats_card(days, end, today, uid, name):
@@ -42,7 +42,7 @@ def stats_card(days, end, today, uid, name):
     figures.append((sum(uid in holders for _, holders in closed.records.values()), 'Records', ''))
     deep = max(-(-len(runs) // 2), min(FEW, len(runs)))
     rows = [[_top(closed, uid, figures, len(figures))],
-            [_games_won(closed, uid, games, deep, 266), _rivals(closed, uid, deep, 236),
+            [_wins(closed, uid, games, deep, 266), _rivals(closed, uid, deep, 236),
              _streak_table(runs, deep, 480)]]
     return trays(name(uid), 'All time', rows, WIDE, TEAL)
 
@@ -50,10 +50,9 @@ def stats_card(days, end, today, uid, name):
 def _figures(w, uid, mine):
     """[(value, what it is, the mark beside it)], the ones every card opens with."""
     medals = next((s.medals for s in w.standings if s.uid == uid), Counter())
-    won = next((r.share for r in w.game_rates(1) if r.uid == uid), None)
     return [*((medals[p] or '–', '', mark) for p, mark in zip((1, 2, 3), '🥇🥈🥉')),
             (longest(w.reigns[0]).get(uid) or '–', 'Longest', '🏆'),
-            ('–' if won is None else percent(won), 'Games won', ''),
+            (games_won(w, 1).get(uid, '–'), 'Games won', ''),
             (f'{len(mine):,}', 'Results', '')]
 
 
@@ -77,19 +76,19 @@ def _top(w, uid, figures, per_row):
     return Tray(draw, 62 * lines + 2)
 
 
-def _games_won(w, uid, games, deep, part):
-    """How much of the time they win each game that somebody else plays too."""
-    won = {g: r.share for g in games for r in w.game_rates(CONTESTED, g) if r.uid == uid}
-    shown = [g for g in games if g in won][:deep]
+def _wins(w, uid, games, deep, part):
+    """How many times they have won each game, the most first."""
+    won = Counter(r.game for r in w.results if r.won and r.uid == uid)
+    shown = sorted((g for g in games if won[g]), key=won.get, reverse=True)[:deep]
 
     def draw(x, y, width):
-        out = tray_name('Games won', x, y)
+        out, room = tray_name('Games won', x, y), width - 186
         for i, game in enumerate(shown):
-            cy, share = y + HEAD + 11 + i * ROW, won[game]
+            cy, n = y + HEAD + 11 + i * ROW, won[game]
             out += emoji(x + 9, cy, SPECS[game].emoji, 16)
             out += shrunk(x + 23, cy, SPECS[game].title, 14.5, 108, least=0.74)
-            out += bar(x + 138, cy, share * (width - 180), GOLD, 11, width - 180)
-            out += text(x + width, cy, percent(share), 15, 700, anchor='end')
+            out += bar(x + 138, cy, n / won[shown[0]] * room, GOLD, 11, room)
+            out += text(x + width, cy, f'{n:,}', 15, 700, anchor='end')
         return out
     return Tray(draw, HEAD + len(shown) * ROW - 2, part) if shown else None
 

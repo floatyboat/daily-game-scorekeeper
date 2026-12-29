@@ -105,11 +105,10 @@ class Window:
         """{uid: how many games they won}, in all of them or in one."""
         return Counter(r.uid for r in self.results if r.won and game in (None, r.game))
 
-    def game_rates(self, minimum, game=None):
-        """Games won out of games somebody else played that day too, in all of
-        them or in one."""
-        played = Counter(r.uid for r in self.results if r.field >= 2 and game in (None, r.game))
-        return best_rates(self.games_won(game), played, minimum)
+    def game_rates(self, minimum):
+        """Games won out of games somebody else played that day too."""
+        played = Counter(r.uid for r in self.results if r.field >= 2)
+        return best_rates(self.games_won(), played, minimum)
 
     @cached_property
     def champions(self):
