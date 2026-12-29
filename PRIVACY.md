@@ -51,8 +51,8 @@ Run `/settings` in a server that has the bot and press **Delete my data**. You c
 is kept about you in that server, or in every server that has the bot, including any you've
 left.
 
-- You're off the scoreboards right away, and the rest is usually erased within the hour.
-  Backups and logs run out as above.
+- You're off the scoreboards and your data is erased, usually within the hour. Backups and
+  logs run out as above.
 - You stop being counted too. The results you've posted are still in the channel, and would
   be read straight back in otherwise. For that your user ID stays on a list of people not to
   count, and nothing else does. The same page takes you off the list again, starting from
