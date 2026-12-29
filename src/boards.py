@@ -173,7 +173,7 @@ def scoreboard(board):
             out += line(LEFT, y + 8, width - LEFT, y + 8, STEEL, 2.5)
             y += 16
         cy, rows = y + ROW / 2, day.games.get(game, {})
-        out += _game_name(board, game, cy)
+        out += _game_name(board, game, cy, LEFT + titles - 8)
         out += rod(LEFT + titles + 5, width - LEFT - 1, cy)
         for uid, cx in at.items():
             streak = streaks.get((uid, game))
@@ -242,34 +242,22 @@ def _score_cell(cx, cy, r, wide, note='', streak=None):
     return out + text(cx, y, shown, size, 700 if medal else 600, ink, 'middle')
 
 
-def _number_width(number):
-    return measure(number, 12, 700) + 10
-
-
-def _number_tag(x, cy, number):
-    """Which of a game's puzzles it was, dark on a light tag that starts at x."""
-    wide = _number_width(number)
-    return (rect(x, cy - 9, wide, 18, MUTED, 6)
-            + text(x + wide / 2, cy, number, 12, 700, INK, 'middle'))
-
-
 def _title_width(board, game):
-    """How much of a row a game's name takes, with its number and its streak."""
+    """How much of a row a game's name takes, with its streak and its number."""
     streak = board.games_streaks.get(game)
-    return (38 + measure(SPECS[game].title, 15.5, 600) + _number_width(board.day.puzzle(game))
+    return (43 + measure(SPECS[game].title, 15.5, 600) + measure(board.day.puzzle(game), 12)
             + (20 + measure(streak[0], 13, 700) if streak else 0))
 
 
-def _game_name(board, game, cy):
-    """A game's mark and title at the start of its row, with the number of the
-    day's puzzle and the server's own streak in the game."""
-    spec, number, streak = SPECS[game], board.day.puzzle(game), board.games_streaks.get(game)
-    x = LEFT + 38 + measure(spec.title, 15.5, 600)
+def _game_name(board, game, cy, right):
+    """A game's mark and title at the start of its row, with the server's own
+    streak in it, and the number of the day's puzzle, small and ending at `right`."""
+    spec, streak = SPECS[game], board.games_streaks.get(game)
     out = (emoji(LEFT + 13, cy, spec.emoji, 20) + text(LEFT + 31, cy, spec.title, 15.5, 600)
-           + _number_tag(x, cy, number))
+           + text(right, cy, board.day.puzzle(game), 12, fill=MUTED, anchor='end'))
     if streak:
         length, alive = streak
-        x += _number_width(number) + 5
+        x = LEFT + 36 + measure(spec.title, 15.5, 600)
         out += emoji(x + 7, cy - 1, _mark(alive), 13) + text(x + 15, cy, length, 13, 700, MUTED)
     return out
 
@@ -343,7 +331,7 @@ def results_board(board, game):
     lay_out = _listed if several and SPECS[game].art.one_line else _on_tiles
     out, width, bottom = lay_out(board, game, top, least)
     if named:
-        out += _game_name(board, game, TOP + 10)
+        out += _game_name(board, game, TOP + 10, width - LEFT)
     if ended:
         out += _ended_games(board, ended, bottom, width)
         bottom += 16 + len(ended) * ROW
@@ -356,10 +344,11 @@ def _ended_games(board, games, y, width):
     out = line(LEFT, y + 14, width - LEFT, y + 14, STEEL, 2.5)
     for i, game in enumerate(games):
         cy, right = y + 22 + (i + 0.5) * ROW, width - LEFT
-        out += _game_name(board, game, cy)
+        named = LEFT + _title_width(board, game)
+        out += _game_name(board, game, cy, named)
         for uid, own in board.lost(game):
             tag = tag_width(own)
-            if right - tag - 22 < LEFT + _title_width(board, game) + 8:
+            if right - tag - 22 < named + 8:
                 break
             out += face(uid, right - tag - 13, cy, 9) + streak_tag(right - tag / 2, cy, own)
             right -= tag + 32
@@ -487,6 +476,17 @@ def top_scores(board, counted_only=False):
     spots, width, bottom = _tiled(len(best), PANEL_W, PANEL_H, TOP, narrowest(title, date))
     out = ''.join(_panel(board, r, level, x, y) for (r, *level), (x, y) in zip(best, spots))
     return card(title, date, out, bottom - TOP, TEAL, width)
+
+
+def _number_width(number):
+    return measure(number, 12, 700) + 10
+
+
+def _number_tag(x, cy, number):
+    """Which of a game's puzzles it was, dark on a light tag that starts at x."""
+    wide = _number_width(number)
+    return (rect(x, cy - 9, wide, 18, MUTED, 6)
+            + text(x + wide / 2, cy, number, 12, 700, INK, 'middle'))
 
 
 def _panel_title(x, y, title, room):
