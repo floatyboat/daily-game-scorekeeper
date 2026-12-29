@@ -29,7 +29,8 @@ What this script cannot do, printed as a checklist at the end: push the
 function code (the four GitHub Actions workflows own that), point Discord's
 Interactions Endpoint at the Function URL, and register the slash commands.
 Anything the running identity lacks permission for is printed as a command to
-re-run with an admin identity.
+re-run with an admin identity. When that includes a new function's role, run this
+again afterwards: the function can't be created before it.
 
 Data is not infrastructure: this script never writes table items. The table
 carries point-in-time recovery for that, and `tools/backfill.py` rebuilds
@@ -258,6 +259,10 @@ def swallow(action, *codes):
             raise
 
 
+class Waiting(Exception):
+    """A step that can't be taken until an admin has taken one before it."""
+
+
 class Converge:
     """Applies a step, or records what applying it would do.
 
@@ -301,6 +306,9 @@ class Converge:
             return None
         try:
             result = action()
+        except Waiting as e:
+            print(f'    waits   {message} -- {e}')
+            return None
         except ClientError as e:
             if e.response['Error']['Code'] not in DENIED:
                 raise
@@ -461,6 +469,7 @@ def create_function_with_retry(lam, fn, role_arn, env):
 
     A role created seconds ago is not yet assumable by Lambda, which surfaces
     as InvalidParameterValueException rather than anything retryable-looking.
+    So does one that isn't there at all because only an admin can create it.
     """
     for attempt in range(10):
         try:
@@ -478,17 +487,17 @@ def create_function_with_retry(lam, fn, role_arn, env):
         except ClientError as e:
             error = e.response['Error']
             if error['Code'] == 'ResourceConflictException':
-                return None             # created by a previous partial run
-            retryable = (error['Code'] == 'InvalidParameterValueException'
-                         and 'assumed by Lambda' in error.get('Message', ''))
-            if retryable and attempt < 9:
-                time.sleep(3)
-                continue
-            raise
+                return {}               # created by a previous partial run
+            if (error['Code'] != 'InvalidParameterValueException'
+                    or 'assumed by Lambda' not in error.get('Message', '')):
+                raise
+            time.sleep(3)
+    raise Waiting('its role is not there yet')
 
 
 def ensure_function(cv, lam, fn, cfg, role_arn):
-    """Create the function, or converge its configuration and env."""
+    """Create the function, or converge its configuration and env. Returns
+    whether the steps after it can go ahead."""
     env, unavailable = {}, []
     for key in fn.env:
         value = env_value(key)
@@ -499,13 +508,18 @@ def ensure_function(cv, lam, fn, cfg, role_arn):
             env[key] = value
 
     if cfg is None:
-        cv.do(f'create {fn.name} ({fn.runtime}, {fn.timeout}s, {fn.memory}MB, '
-              f'placeholder code)',
-              lambda: create_function_with_retry(lam, fn, role_arn, env),
-              f'aws lambda create-function --function-name {fn.name} '
-              f'--runtime {fn.runtime} --handler {fn.handler} --role {role_arn} '
-              f'--timeout {fn.timeout} --memory-size {fn.memory} '
-              f'--zip-file fileb://placeholder.zip --region {REGION}')
+        created = cv.do(
+            f'create {fn.name} ({fn.runtime}, {fn.timeout}s, {fn.memory}MB, '
+            f'placeholder code)',
+            lambda: create_function_with_retry(lam, fn, role_arn, env),
+            f'aws lambda create-function --function-name {fn.name} '
+            f'--runtime {fn.runtime} --handler {fn.handler} --role {role_arn} '
+            f'--timeout {fn.timeout} --memory-size {fn.memory} '
+            f'--zip-file fileb://placeholder.zip --region {REGION}')
+        if cv.apply and created is None:
+            cv.manual.append(f'run this script again after the admin commands, '
+                             f'to finish {fn.name}')
+            return False
         if unavailable:
             # A function created without these starts up and then fails on the
             # first real request, so it belongs in the checklist, not just here.
@@ -514,7 +528,7 @@ def ensure_function(cv, lam, fn, cfg, role_arn):
                              f'(missing from the local environment)')
         cv.manual.append(f'push real code to {fn.name}: '
                          f'gh workflow run {workflow_for(fn.name)}')
-        return
+        return True
 
     settings = {}
     if cfg['Runtime'] != fn.runtime:
@@ -568,6 +582,7 @@ def ensure_function(cv, lam, fn, cfg, role_arn):
             update_function_config(cv, lam, fn.name, f'detach layers {names}', Layers=[])
         else:
             cv.skip(f'undeclared layers: {names} -- detach with --prune')
+    return True
 
 
 def ensure_log_group(cv, logs, fn):
@@ -750,7 +765,8 @@ def main():
         cfg = cv.read(lambda: lam.get_function_configuration(FunctionName=fn.name))
         role_arn = ensure_role(cv, iam, fn, cfg['Role'] if cfg else None,
                                table_arn, account)
-        ensure_function(cv, lam, fn, cfg, role_arn)
+        if not ensure_function(cv, lam, fn, cfg, role_arn):
+            continue
         ensure_log_group(cv, logs, fn)
         if fn.rule:
             ensure_schedule(cv, events, lam, fn, account)
