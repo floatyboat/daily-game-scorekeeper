@@ -13,7 +13,7 @@ from game_parser import (
     game_link_button, sticky_row_games, SCORING_PER_GAME, SCORING_OFF, tier_examples,
     ACED, PLACE_EMOJI, BELOW_PODIUM, CHAMPION_EMOJI,
 )
-from pictures import scoreboard_picture, stats_picture
+from pictures import play_buttons, scoreboard_picture, stats_picture
 from scoreboard import (
     DISCORD_API_BASE, make_session, fetch_messages, fetch_day, merged,
     reference_date, safe_guild_id, gather_streaks, is_sticky_message, bot_standing,
@@ -123,8 +123,8 @@ PICTURE_REPLY = {'flags': FLAG_EPHEMERAL | FLAG_IS_COMPONENTS_V2}
 
 
 def scores_view(channel_id, cfg, pictures):
-    """Today's scoreboard: its picture, or the same in words for a day with
-    nothing on it and a reply that can't carry one.
+    """Today's scoreboard: its picture over a button to play each game on it, or the
+    same in words for a day with nothing on it and a reply that can't carry one.
 
     Streaks ride along when the store is reachable: live views show a streak
     kept alive today as current + 1 (SPEC.md), so the board updates the moment
@@ -133,7 +133,8 @@ def scores_view(channel_id, cfg, pictures):
     today = read_today(channel_id, cfg)
     board = today.board()
     if pictures and board.day.games:
-        return PICTURE_REPLY, scoreboard_picture(board, today.roster)
+        return ({**PICTURE_REPLY, 'components': play_buttons(board)},
+                scoreboard_picture(board, today.roster))
     return {**PICTURE_REPLY,
             'components': today.text_board(title="Today's Scores", live=True)}, None
 

@@ -2894,7 +2894,7 @@ EMPTY_GAMES_SHOWN = 5
 
 def empty_board_lines(reference_date, games, rotation, streaks, live):
     """The body of a board with no results on it: a headline and, on a live
-    board, the day's games and one line of what to do next.
+    board, links to the day's games and one line of what to do next.
 
     Returns (lines, closing): everything that sits directly under the heading,
     and the one line that closes the board, or None for a board that ends on
@@ -2929,7 +2929,7 @@ def empty_board_lines(reference_date, games, rotation, streaks, live):
         rot = set(rotation) if rotation is not None else None
         playable = sorted((g for g in games if rot is None or g.key in rot),
                           key=lambda g: game_sort_key(g, {}, streaks))
-        named = [f'{g.emoji} {g.title}' for g in playable[:EMPTY_GAMES_SHOWN]]
+        named = [f'{g.emoji} [{g.title}]({g.url})' for g in playable[:EMPTY_GAMES_SHOWN]]
         if named:
             rest = len(playable) - len(named)
             label = "Today's games" if rot is not None else 'Games to play'

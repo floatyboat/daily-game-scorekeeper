@@ -103,7 +103,8 @@ MAX_ACTION_ROWS = 5          # top-level rows in a message that isn't Components
 MAX_BUTTONS_PER_ROW = store.MAX_BUTTONS_PER_ROW   # bounds sticky_games, so it lives there
 MAX_SELECT_OPTIONS = 25      # options in one string select
 MAX_MESSAGE_LENGTH = 2000    # characters in one message's content
-# Games one /play lists: the rows of five that fit beside its text and Random row.
+# Games one /play lists: the rows of five that fit beside its text and Random row,
+# which is as many as fit under a picture.
 MAX_PLAY_GAMES = MAX_BUTTONS_PER_ROW * ((MAX_TOTAL_COMPONENTS - 3) // (1 + MAX_BUTTONS_PER_ROW))
 
 
