@@ -148,8 +148,10 @@ def scoreboard(board):
     games = counted + board.others + board.in_order(board.ended.keys() - day.games.keys())
     players = board.players + board.sat_out
     titles = max(TITLES, *(_title_width(board, g) + 14 for g in games))
-    pill = min(max(CELL[0], *(_score_width(r, streaks.get((u, g))) for g in games
-                              for u, r in day.games.get(g, {}).items())), CELL[1])
+    pill = min(max(CELL[0], *(_points_width(n, streaks.get((u, None)))
+                              for u, n in day.totals.items()),
+                   *(_score_width(r, streaks.get((u, g))) for g in games
+                     for u, r in day.games.get(g, {}).items())), CELL[1])
     # Columns are as wide as they like until the page is full. Then they narrow
     # to what the scores need, and past that the page grows.
     room = (WIDTH - 2 * LEFT - titles) / len(players)
@@ -200,10 +202,16 @@ def _points_row(board, at, y, pill):
         out += bead(cx, y + 1, pill, 29, medal) if medal else ''
         cy = y - 0.5 * bool(medal)
         if streak:
-            out += streak_tag(cx + (pill / 2 - 4.5 - tag / 2 if medal else 13), cy, streak)
-            cx -= tag / 2 + 1 if medal else tag / 2
+            beside = pill / 2 - 4.5 - tag / 2 if medal else (measure(total, 18, 700) + 5) / 2
+            out += streak_tag(cx + beside, cy, streak)
+            cx -= tag / 2 + (1 if medal else 2.5)
         out += text(cx, cy, total, 18, 700, INK if medal else TEXT if total else STEEL, 'middle')
     return out
+
+
+def _points_width(total, streak):
+    """How wide the day's points have to be to stay clear of a streak beside them."""
+    return measure(total, 18, 700) + 13 + (tag_width(streak) + 4 if streak else 0)
 
 
 def _score_width(r, streak):
