@@ -29,7 +29,8 @@ import charts as C
 from labels import MIN_DATED
 from profile_data import TOP_GAMES, Profile, average_text
 from paths import OUT, SNAP
-from server_year import SPECS, YEAR, Server, as_date, higher_is_better, short, show
+from history import SPECS, as_date, short_date, show
+from server_year import YEAR, Server, higher_is_better
 
 MORE_THAN_DAYS = 20           # who gets a deck: players with more days than this
 
@@ -163,9 +164,9 @@ def count(n, noun):
 def span(first, last):
     """'Jun 6', 'Sep 13–18' or 'Nov 11–Dec 19'."""
     if first == last:
-        return short(first)
+        return short_date(first)
     same_month = as_date(first).month == as_date(last).month
-    return f'{short(first)}–{as_date(last).day if same_month else short(last)}'
+    return f'{short_date(first)}–{as_date(last).day if same_month else short_date(last)}'
 
 
 def ordinal(n):
@@ -388,7 +389,7 @@ class Deck:
                 spec = SPECS[mine.game]
                 calls.append(tile(f'{show(mine)} – {show(theirs)}', f'{emoji} {what}',
                                   f'{spec.emoji} {spec.title} vs '
-                                  f'{esc(self.who(theirs.uid, NAME_LENGTH))}, {short(mine.day)}'))
+                                  f'{esc(self.who(theirs.uid, NAME_LENGTH))}, {short_date(mine.day)}'))
         if not calls:
             return ''
         first = len(calls) if len(calls) <= 3 else -(-len(calls) // 2)
@@ -456,7 +457,7 @@ class Deck:
         tiles = [tile(g['plays'], 'played', f'{round(100 * g["share"])}% of all'), result,
                  tile(average_text(g['key'], g['average']), f'avg {rank_badge(g["average_rank"])}',
                       f'server {average_text(g["key"], g["server_average"])}'),
-                 tile(esc(g['best']), 'best', short(g['best_day'])),
+                 tile(esc(g['best']), 'best', short_date(g['best_day'])),
                  tile(f'🔥 {g["streak"]}', 'day streak', ' · '.join(
                      f'{e} {g[k]}' for e, k in (('💯', 'aces'), ('💩', 'fails')) if g[k]))]
         spread = g['distribution']

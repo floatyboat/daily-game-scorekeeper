@@ -1,16 +1,19 @@
 """Shared orchestration above game_parser: session, fetch, parse, dedup."""
+import json
 import time
 
 import requests
 from datetime import timedelta
 from collections import defaultdict
+from typing import NamedTuple
+from urllib.parse import urlsplit
 from urllib3.util.retry import Retry
 
 import store
 from game_parser import (
     compute_puzzle_numbers, build_games, scoring_players, board_heading, game_sort_key,
-    make_timestamp_checker, match_message, _avatar_ahash, MAX_TOTAL_COMPONENTS,
-    WORDLE_BOT_ID,
+    make_timestamp_checker, match_message, shown_streak,
+    BOARD_TITLE, MAX_TOTAL_COMPONENTS, WORDLE_BOT_ID,
 )
 
 DISCORD_API_BASE = 'https://discord.com/api/v10'
@@ -42,12 +45,11 @@ LOUDNESS = {SILENT: 0, NOTIFY: 1, PING: 2}
 GAMES_BUTTON_CUSTOM_ID = 'sticky_play'
 SCORES_BUTTON_CUSTOM_ID = 'sticky_scores'
 STICKY_HEADING = "\U0001F47E **Now Playing**"
-# The commentary's midday board and last call are Components V2 posts like the
-# daily board, and their headings are what tell them apart: is_scoreboard_message
-# leaves a post opening with either alone (is_commentary_board), so neither can
-# become the sticky's Yesterday link or satisfy the posted-today check.
-MIDDAY_TITLE = 'Midday Standings'
-LAST_CALL_HEADING = '### ⏰ Last call!'
+
+# The daily board's picture, whose name is what tells the board from the bot's
+# other pictures: is_scoreboard_message goes by it, so none of them can become
+# the sticky's Yesterday link or satisfy the posted-today check.
+SCOREBOARD_FILE = 'scoreboard.png'
 
 # The "Play now!" button the Wordle app puts on its daily recap message, and
 # only there -- its live-game message (the one whose finished grid the parser
@@ -62,19 +64,29 @@ TEXT_CHANNEL_TYPES = (0, 5)   # guild text, announcement
 PERM_ADMINISTRATOR = 0x8
 PERM_MANAGE_GUILD = 0x20
 
-# What the bot has to hold in every channel it is pointed at (store.CHANNEL_FIELDS):
-# each is read for results and posted in -- the board, the sticky and the
-# commentary, or in an extra scores channel the replies to results posted
-# there. /setup refuses a channel short of these, and the daily lambda names
-# what the board channel lacks when it refuses a post.
+# What the bot has to hold in each channel it is pointed at, by the setting that
+# points it there (store.CHANNEL_FIELDS). Results are read from the first three,
+# the replies to them are the only thing posted in an extra scores channel, and
+# every other one is posted a picture. /setup refuses a channel short of these,
+# and the daily lambda names what the board channel lacks when it refuses a post.
 PERM_VIEW_CHANNEL = 0x400
 PERM_SEND_MESSAGES = 0x800
+PERM_ATTACH_FILES = 0x8000
 PERM_READ_MESSAGE_HISTORY = 0x10000
-CHANNEL_NEEDS = PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES | PERM_READ_MESSAGE_HISTORY
+_READ = PERM_VIEW_CHANNEL | PERM_READ_MESSAGE_HISTORY
+_POST_PICTURES = PERM_VIEW_CHANNEL | PERM_SEND_MESSAGES | PERM_ATTACH_FILES
+CHANNEL_NEEDS = {
+    store.BOARD_CHANNEL: _READ | _POST_PICTURES,
+    store.STICKY_CHANNEL: _READ | _POST_PICTURES,
+    store.EXTRA_INPUTS: _READ | PERM_SEND_MESSAGES,
+    store.LIVE_CHANNEL: _POST_PICTURES,
+    store.LEADERBOARD_CHANNEL: _POST_PICTURES,
+}
 # Each of those by the name Discord's channel settings give it, in their order.
 PERMISSION_NAMES = {
     PERM_VIEW_CHANNEL: 'View Channel',
     PERM_SEND_MESSAGES: 'Send Messages',
+    PERM_ATTACH_FILES: 'Attach Files',
     PERM_READ_MESSAGE_HISTORY: 'Read Message History',
 }
 
@@ -270,11 +282,11 @@ def forget_aggs(guild_id):
 
 
 def player_aggs_loader(guild_id):
-    """The per-player reader a commentary Tick takes: callable(uid) -> that
-    player's aggregate partition as {SK: item}, or {} when the read fails, so
-    a store problem costs a line rather than the pass. Memoized, and built
-    once per pass, so each player is read at most once and only when a
-    trigger asks (the last call, the streak milestones)."""
+    """What reads a player's own streaks: callable(uid) -> their aggregate
+    partition as {SK: item}, or {} when the read fails, so a store problem
+    costs a line rather than the pass. Memoized, and built once per pass, so
+    each player is read at most once and only when something asks (the last
+    call, the streak milestones, gather_players_streaks)."""
     cache = {}
 
     def load(uid):
@@ -282,7 +294,7 @@ def player_aggs_loader(guild_id):
             try:
                 cache[uid] = store.query_aggs(store.player_pk(guild_id, uid))
             except Exception as e:
-                print(f'commentary: player read failed for {uid} -- {type(e).__name__}: {e}')
+                print(f'store: player read failed for {uid} -- {type(e).__name__}: {e}')
                 cache[uid] = {}
         return cache[uid]
     return load
@@ -295,9 +307,8 @@ def gather_streaks(guild_id, ref_date, results, games, minimum_players=1):
 
     Server-wide only, on purpose: every number here belongs to the guild, not
     to a player, so the fire emoji means the same thing on every surface that
-    spends this bundle. A player's own streaks are a personal view (/stats, via
-    gather_player_stats below), which reads that one player's partition rather
-    than fanning out across everyone who scored.
+    spends this bundle. The players' own come from gather_players_streaks below,
+    for the board, which has room to say whose each of them is.
 
     Takes the built `games` (not just their keys) because streak eligibility is
     scoring, not merely posting: game_parser.scoring_players() needs each game's
@@ -354,63 +365,55 @@ def gather_streaks(guild_id, ref_date, results, games, minimum_players=1):
         return None
 
 
-def gather_player_stats(guild_id, user_id, ref_date, results, games,
-                        minimum_players=1):
-    """One player's own aggregates, display-ready, or None when the store
-    can't serve them -- /stats then says so rather than showing a blank slate.
+class Streak(NamedTuple):
+    """A player's own streak, as a board shows it."""
+    length: int
+    alive: bool       # False on the board of the day that ended it
 
-    The personal counterpart to gather_streaks: that one is server numbers for
-    a board everyone reads, this one is a single player's for a reply only they
-    see. One Query on their own partition covers every game they have ever
-    played, so the cost is flat in the size of the server.
 
-    `results` is today's live parse, which decides the same "played on
-    ref_date" flag gather_streaks folds -- so a streak kept alive an hour ago
-    reads as extended here, exactly as it would on the board.
+def gather_players_streaks(guild_id, ref_date, results, games, load, minimum_players=1,
+                           closed=False):
+    """{(uid, game key, or None for their streak of days with anything scored):
+    Streak} for ref_date's board, holding only those long enough to show, and
+    {} when the store can't serve them.
 
-    Unlike the board, nothing here is gated on STREAK_MIN: the board shows what
-    is worth announcing to a server, /stats shows a player their real numbers,
-    and a streak of one is a real number.
+    On a day still open that is what it has extended so far. A closed one ended
+    the others, so its board has those too, and whoever ended theirs by not
+    playing at all.
 
-    Bundle (plain ints/strings, JSON-safe):
-      overall   {'current','best','plays','played_today'} across all games
-      games     {game_key: the same four} -- games with stored history only,
-                so a game the player has never touched is simply absent
+    Both sides of the daily finalize read the same, as in gather_streaks. load
+    is the pass's player_aggs_loader.
     """
-    if not guild_id or not user_id:
-        return None
     try:
         day = store.day_str(ref_date)
         scorers = scoring_players(results, games, minimum_players)
-        items = store.query_aggs(store.player_pk(guild_id, user_id))
-
-        def entry(item, played):
-            return {'current': store.display_streak(item, day, played),
-                    # A best that predates today can be beaten by today: the
-                    # stored number is only current through the last finalize.
-                    'best': max(int((item or {}).get('best_streak') or 0),
-                                store.display_streak(item, day, played)),
-                    'plays': int((item or {}).get('total_plays') or 0) + int(played),
-                    'played_today': played}
-
-        played_any = any(user_id in s for s in scorers.values())
-        bundle = {'overall': entry(items.get(store.SERVER_AGG_SK), played_any),
-                  'games': {}}
-        for sk, item in items.items():
-            if not sk.startswith(store.GAME_AGG_PREFIX):
-                continue
-            key = store.game_key_from_sk(sk)
-            bundle['games'][key] = entry(item, user_id in scorers.get(key, ()))
-        # A game played for the first time today has no stored aggregate yet,
-        # so the Query above can't see it -- but its streak is 1 and the player
-        # would rightly wonder where it went.
-        for key, uids in scorers.items():
-            if user_id in uids and key not in bundle['games']:
-                bundle['games'][key] = entry(None, True)
-        return bundle
+        scored = set().union(*scorers.values())
+        players = {uid for scores in results.values() for uid in scores}
+        if closed:
+            players |= _sat_out(guild_id, day, players)
+        streaks = {}
+        for uid in players:
+            for sk, item in load(uid).items():
+                game = None if sk == store.SERVER_AGG_SK else store.game_key_from_sk(sk)
+                played = uid in (scorers.get(game, ()) if game else scored)
+                length = shown_streak(store.display_streak(item, day, played))
+                if length and (played or closed):
+                    streaks[uid, game] = Streak(length, played)
+        return streaks
     except Exception as e:
-        print(f'store: player stats read failed -- {type(e).__name__}: {e}')
-        return None
+        print(f"store: players' streaks not read, rendering without them -- "
+              f'{type(e).__name__}: {e}')
+        return {}
+
+
+def _sat_out(guild_id, day, players):
+    """Everybody else the server knows whose streak of days `day` ended: one
+    batched read of that streak alone, since most of them had none."""
+    others = store.known_players(guild_aggs(guild_id)) - players
+    items = store.batch_get([{'PK': store.player_pk(guild_id, uid), 'SK': store.SERVER_AGG_SK}
+                             for uid in others])
+    return {item['PK'].rsplit('#', 1)[-1] for item in items
+            if shown_streak(store.display_streak(item, day, False))}
 
 
 # Discord message ids are snowflakes, led by the milliseconds since Discord's
@@ -577,127 +580,147 @@ def by_participation(guild_id, ref_date, games):
     return sorted(games, key=lambda g: game_sort_key(g, {}, standing))
 
 
+class Posted(NamedTuple):
+    """One result as it came in."""
+    msg: dict           # the message it was in
+    game: str
+    uid: str
+    score: object
+    share: str          # the text it was read from (game_parser.Entry)
+
+
+class Parse(NamedTuple):
+    """One day as read out of a server's messages."""
+    results: dict           # {game key: {uid: score}}
+    puzzle_numbers: dict
+    posts: list             # every result matched, newest first as fetched (Posted)
+
+
 def parse_results(messages, ref_date, tz, hours_after_midnight, time_window_hours,
-                  *, keys, guild_id=None, avatar_hashes=None, posts=None):
-    """Parse one day's results out of `messages`: (results, puzzle_numbers).
+                  *, keys, guild_id=None, avatar_hashes=None):
+    """The Parse of one day's results out of `messages`.
 
     keys are the guild's counted games (store.counted_games), tried against
-    each message in the guild's own play order (by_participation).
-
-    posts, when given, is filled with (msg, game_key, user_id, score) for every
-    result matched, newest first as fetched: who posted what, where and when,
-    which the commentary's tick reads (commentary.make_tick).
+    each message in the guild's own play order (by_participation). A player's
+    earliest result in a game is the one that counts, and so the last of
+    theirs in it among the posts.
     """
     puzzle_numbers = compute_puzzle_numbers(ref_date)
     games = by_participation(guild_id, ref_date, build_games(puzzle_numbers, keys))
     checker = make_timestamp_checker(ref_date, tz, hours_after_midnight, time_window_hours)
-    results = defaultdict(dict)
+    results, posts = defaultdict(dict), []
     for msg in messages:
-        for game_key, score, metadata, uid_override in match_message(
-                msg, games, checker, avatar_hashes=avatar_hashes):
-            user_id = (uid_override
-                       or msg.get('interaction_metadata', {}).get('user', {}).get('id')
-                       or msg['author']['id'])
-            results[game_key][user_id] = score
-            puzzle_numbers.update(metadata)
-            if posts is not None:
-                posts.append((msg, game_key, user_id, score))
-    return results, puzzle_numbers
+        for entry in match_message(msg, games, checker, avatar_hashes=avatar_hashes):
+            uid = (entry.uid
+                   or msg.get('interaction_metadata', {}).get('user', {}).get('id')
+                   or msg['author']['id'])
+            results[entry.game][uid] = entry.score
+            puzzle_numbers.update(entry.metadata)
+            posts.append(Posted(msg, entry.game, uid, entry.score, entry.share))
+    return Parse(results, puzzle_numbers, posts)
 
 
-def build_avatar_pool(session, messages, checker, guild_id=None):
-    """{user_id: (avatar hash, ...)} for attributing multi-player Wordle grids.
+# --- Messages -------------------------------------------------------------------
 
-    Built only when the window actually holds a multi-player image, since it
-    costs a CDN round trip per candidate user (plus a member lookup when
-    guild_id is known). That guard is an in-memory scan of messages the caller
-    already fetched, so a channel the Wordle bot doesn't post in pays nothing
-    for this call. Each user can carry more than one hash -- see
-    _user_avatar_hashes for why -- and _match_avatar scores them by their
-    closest one.
+class Picture(NamedTuple):
+    """An image on its way into a message."""
+    file: str         # its name, which says which of the bot's pictures it is
+    alt: str          # what it shows, for whoever can't see it
+    image: bytes
 
-    guild_id is optional so a caller that can't resolve it still gets the
-    global-avatar pool rather than nothing.
-    """
-    if not _has_multiplayer_wordle(messages, checker):
-        return {}
-    uid_to_avatar = _extract_user_avatars(messages)
-    if not uid_to_avatar:
-        return {}
-    # Whole-guild server avatars in one read, before the per-user hashing.
-    server_avatars = _guild_server_avatars(session, guild_id)
 
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-    pool = {}
-    with ThreadPoolExecutor(max_workers=16) as ex:
-        futures = {
-            ex.submit(_user_avatar_hashes, session, guild_id, uid, avatar,
-                      server_avatars.get(uid)): uid
-            for uid, avatar in uid_to_avatar.items()
-        }
-        for fut in as_completed(futures):
-            uid = futures[fut]
-            hashes = fut.result()
-            if hashes:
-                pool[uid] = hashes
-    return pool
+def send(session, method, url, payload, picture=None):
+    """One message to Discord, new (POST) or in place of what is there (PATCH);
+    returns the message. A picture goes on top, over the payload's components.
+    One Discord turns down raises an HTTPError with its reason, and without the
+    address, which for a reply to an interaction holds that one's token."""
+    if picture is None:
+        response = session.request(method, url, json=payload)
+    else:
+        shown = {'media': {'url': f'attachment://{picture.file}'}, 'description': picture.alt}
+        payload = {**payload,
+                   'components': [{'type': 12, 'items': [shown]},   # media gallery
+                                  *payload.get('components', ())],
+                   'attachments': [{'id': 0, 'filename': picture.file,
+                                    'description': picture.alt}]}
+        # The session's own Content-Type gives way to the upload's, which names
+        # the boundary between its parts.
+        response = session.request(method, url, data={'payload_json': json.dumps(payload)},
+                                   files={'files[0]': (picture.file, picture.image, 'image/png')},
+                                   headers={'Content-Type': None})
+    if not response.ok:
+        raise requests.HTTPError(f'Discord answered {response.status_code}: '
+                                 f'{response.text[:300]}', response=response)
+    return response.json()
+
+
+class PostedPicture(NamedTuple):
+    """The picture in a message Discord handed back."""
+    file: str
+    alt: str
+    url: str
+
+
+def posted_picture(msg):
+    """The PostedPicture a message of the bot's opens with, or None."""
+    top = next(iter(msg.get('components') or ()), {})
+    if top.get('type') != 12:
+        return None
+    shown = top['items'][0]
+    url = shown['media']['url']
+    return PostedPicture(urlsplit(url).path.rsplit('/', 1)[-1], shown.get('description') or '', url)
 
 
 def is_scoreboard_message(msg, bot_id=None):
-    """True for posted scoreboards (v2 components flag set).
-
-    Daily uses this for double-fire dedup. The sticky's posts don't set the
-    v2 flag, so they don't get confused with prior scoreboards.
+    """True for a posted daily board: a Components V2 message that opens with
+    the board's picture, or when it went out as text, with its heading.
 
     bot_id narrows the match to this bot's own boards, the same way
     is_sticky_message does. The pin pruner needs that stricter test because it
-    unpins what it matches: another app's v2 post in the channel must not
-    qualify. The dedup callers pass nothing and keep the flag-only behaviour --
-    a board is a board there, whoever posted it.
+    unpins what it matches. The dedup callers pass nothing: a board is a board
+    there, whoever posted it.
     """
-    flags = msg.get('flags') or 0
-    if not flags & FLAG_IS_COMPONENTS_V2:
+    if not (msg.get('flags') or 0) & FLAG_IS_COMPONENTS_V2:
         return False
-    if is_commentary_board(msg):
+    if bot_id and (msg.get('author') or {}).get('id') != str(bot_id):
         return False
-    if bot_id:
-        return (msg.get('author') or {}).get('id') == str(bot_id)
-    return True
+    picture = posted_picture(msg)
+    if picture:
+        return picture.file == SCOREBOARD_FILE
+    return _first_text(msg).startswith(board_heading(BOARD_TITLE))
 
 
 def send_commentary(session, channel_id, post):
-    """Post one commentary.Post. A board goes out as Components V2, everything
-    else as content plus its button rows. How loudly it lands is the post's own
-    `notify` (commentary.Trigger.notify), not a guess from its mentions: only
-    SILENT adds the suppress-notifications flag, so a NOTIFY kind reaches
-    whoever has the channel on All Messages without naming anyone. Only the
-    users the post lists as mentions are notified (a PING kind); every other
-    mention renders as text. A post that answers a message (reply_to) goes out
-    as a reply to it, and the reply alone pings nobody (replied_user is off):
-    its author hears it by the post's level like everyone else, a level that
-    is never SILENT for a reply (commentary.loudest). Shared by both
-    passes that post commentary (the daily lambda's hour, the sticky's
-    minute). Returns the message."""
+    """Post one commentary.Post. A board goes out as Components V2, under its
+    picture if it has one, and everything else as content plus its button
+    rows. How loudly it lands is the post's own `notify`
+    (commentary.Trigger.notify), not a guess from its mentions: only SILENT
+    adds the suppress-notifications flag, so a NOTIFY kind reaches whoever has
+    the channel on All Messages without naming anyone. Only the users the post
+    lists as mentions are notified (a PING kind); every other mention renders
+    as text. A post that answers a message (reply_to) goes out as a reply to
+    it, and the reply alone pings nobody (replied_user is off): its author
+    hears it by the post's level like everyone else, a level that is never
+    SILENT for a reply (commentary.loudest). Shared by both passes that post
+    commentary (the daily lambda's hour, the sticky's minute). Returns the
+    message."""
     flags = FLAG_IS_COMPONENTS_V2 if post.board else FLAG_SUPPRESS_EMBEDS
     if post.notify == SILENT:
         flags |= FLAG_SUPPRESS_NOTIFICATIONS
     payload = {'flags': flags,
                'allowed_mentions': {'parse': [], 'replied_user': False,
                                     'users': [str(u) for u in post.mentions][:100]}}
-    if post.board:
+    if post.components:
         payload['components'] = post.components
-    else:
+    if not post.board:
         payload['content'] = post.content
-        if post.components:
-            payload['components'] = post.components
     if post.reply_to:
         # A result deleted before this lands costs the post its reply, not
         # the post: left on, Discord would refuse the whole message.
         payload['message_reference'] = {'message_id': post.reply_to,
                                         'fail_if_not_exists': False}
-    response = session.post(f'{DISCORD_API_BASE}/channels/{channel_id}/messages', json=payload)
-    response.raise_for_status()
-    return response.json()
+    return send(session, 'POST', f'{DISCORD_API_BASE}/channels/{channel_id}/messages', payload,
+                post.picture)
 
 
 def _first_text(msg):
@@ -708,15 +731,6 @@ def _first_text(msg):
             if child.get('type') == 10:
                 return child.get('content') or ''
     return ''
-
-
-def is_commentary_board(msg):
-    """True for a Components V2 post of the commentary's own, the midday
-    standings or the last call, told from the daily board by its heading
-    (game_parser.board_heading with MIDDAY_TITLE, or LAST_CALL_HEADING)."""
-    if not (msg.get('flags') or 0) & FLAG_IS_COMPONENTS_V2:
-        return False
-    return _first_text(msg).startswith((board_heading(MIDDAY_TITLE), LAST_CALL_HEADING))
 
 
 def is_sticky_message(msg, bot_id=None):
@@ -767,181 +781,3 @@ def is_wordle_recap(msg):
     return any(c.get('custom_id') == WORDLE_RECAP_CUSTOM_ID
                for row in (msg.get('components') or [])
                for c in row.get('components', []))
-
-
-def _extract_user_avatars(messages):
-    """{user_id: global avatar id or None} for everyone seen in the window.
-
-    Users with no global avatar are kept with a None value rather than dropped:
-    they may still have a server-profile avatar, which is the picture the
-    Wordle image actually renders. _user_avatar_hashes resolves that, and
-    anyone who ends up with no usable picture falls out of the pool there.
-    """
-    out = {}
-    for m in messages:
-        candidates = [m.get('author')]
-        iu = m.get('interaction_metadata', {})
-        if iu:
-            candidates.append(iu.get('user'))
-        for src in candidates:
-            if not src:
-                continue
-            uid = src.get('id')
-            if not uid:
-                continue
-            # First sighting wins, but a later one carrying an avatar upgrades
-            # an entry we first saw without one.
-            if out.get(uid) is None:
-                out[uid] = src.get('avatar')
-    return out
-
-
-def build_name_map(messages):
-    """{user_id: display name} for everyone seen in the window.
-
-    Feeds the scoreboard's podium_only reduction, which swaps a 21-character
-    `<@id>` for a plain name once the board is over Discord's text budget.
-    Built from messages the caller already fetched, so it adds no API call and
-    no latency: a player only has a score because they posted the message that
-    produced it, so everyone the reduction can reach is already in here.
-
-    Prefers the guild nickname, then the global display name, then the
-    username -- the order Discord itself renders a member in. Messages arrive
-    newest-first and the first sighting wins, so a rename shows up immediately.
-    """
-    names = {}
-    for m in messages:
-        sources = [(m.get('author'), (m.get('member') or {}).get('nick'))]
-        iu = m.get('interaction_metadata', {})
-        if iu:
-            sources.append((iu.get('user'), None))
-        for src, nick in sources:
-            if not src or not src.get('id'):
-                continue
-            name = nick or src.get('global_name') or src.get('username')
-            if name:
-                names.setdefault(src['id'], name)
-    return names
-
-
-def _has_multiplayer_wordle(messages, checker):
-    for m in messages:
-        if m.get('author', {}).get('id') != WORDLE_BOT_ID:
-            continue
-        if not checker(m['timestamp']):
-            continue
-        for att in (m.get('attachments') or []):
-            if 'finished games' in att.get('description', ''):
-                return True
-    return False
-
-
-# Keyed by the full avatar URL, which embeds Discord's own content hash for the
-# picture. A member who changes their avatar therefore gets a new key and is
-# re-hashed on sight, while the old entry simply goes unused -- so this never
-# needs to expire and never serves a stale picture. Survives across calls
-# within a warm process.
-_avatar_hash_cache = {}   # avatar url -> hash
-
-
-def _download_avatar_hash(session, url):
-    if url in _avatar_hash_cache:
-        return _avatar_hash_cache[url]
-    from PIL import Image
-    import io
-    try:
-        r = session.get(url, timeout=3)
-        r.raise_for_status()
-        img = Image.open(io.BytesIO(r.content)).convert('RGB')
-        h = _avatar_ahash(img)
-        _avatar_hash_cache[url] = h
-        return h
-    except Exception:
-        return None
-
-
-# One request per 1000 members, via the Server Members Intent. This replaced a
-# per-user fan-out at GET /guilds/{id}/members/{id}, whose 5-requests-per-second
-# bucket 429d most of a pool built flat-out -- and did it silently, since a
-# dropped lookup just falls back to the global avatar and looks exactly like
-# having no server avatar at all.
-GUILD_MEMBER_PAGE = 1000
-MAX_MEMBER_PAGES = 10    # 10k members; past that we degrade to global avatars
-
-# Server avatars are re-read rather than pinned to a member, so a player who
-# changes their picture is picked up on the next refresh at no extra cost. The
-# window bounds how long they can go unattributed while still absorbing the
-# ~900 sticky runs a day that all share one image.
-_SERVER_AVATAR_TTL = 900   # seconds
-_SERVER_AVATAR_RETRY = 60  # after a failed read, retry sooner than a good one
-_server_avatar_cache = {}  # guild_id -> (expires_at, {uid: server avatar id})
-
-
-def _fetch_server_avatars(session, guild_id):
-    """{uid: server avatar id} for every member of the guild that has one.
-
-    Members without one are simply absent, and so are all of them if the guild
-    is bigger than this will page through -- both leave the caller on the
-    global avatar, which is the pre-existing behaviour rather than a failure.
-    """
-    out = {}
-    after = None
-    for _ in range(MAX_MEMBER_PAGES):
-        url = f'{DISCORD_API_BASE}/guilds/{guild_id}/members?limit={GUILD_MEMBER_PAGE}'
-        if after:
-            url += f'&after={after}'
-        r = session.get(url)
-        r.raise_for_status()
-        page = r.json()
-        if not page:
-            break
-        for m in page:
-            if m.get('avatar') and m.get('user', {}).get('id'):
-                out[m['user']['id']] = m['avatar']
-        if len(page) < GUILD_MEMBER_PAGE:
-            break
-        after = page[-1]['user']['id']
-    return out
-
-
-def _guild_server_avatars(session, guild_id):
-    """_fetch_server_avatars behind a short per-process TTL.
-
-    A failed read keeps serving the previous answer (or none) and retries on a
-    shorter clock, so losing the intent or a transient 5xx costs attribution
-    for one window instead of hardening into "nobody has a server avatar".
-    """
-    if not guild_id:
-        return {}
-    cached = _server_avatar_cache.get(guild_id)
-    if cached and cached[0] > time.monotonic():
-        return cached[1]
-    try:
-        avatars, ttl = _fetch_server_avatars(session, guild_id), _SERVER_AVATAR_TTL
-    except Exception as e:
-        print(f'avatar pool: server-avatar read failed, using global avatars -- '
-              f'{type(e).__name__}: {e}')
-        avatars, ttl = (cached[1] if cached else {}), _SERVER_AVATAR_RETRY
-    _server_avatar_cache[guild_id] = (time.monotonic() + ttl, avatars)
-    return avatars
-
-
-def _user_avatar_hashes(session, guild_id, uid, global_avatar, server_avatar):
-    """Hashes of every picture the Wordle image might render this user with.
-
-    Discord shows a member's *server* avatar everywhere inside that guild, and
-    the Wordle bot's preview is no exception -- so for anyone who has set one,
-    the global avatar we harvest from the channel is simply the wrong picture
-    and their grid goes unattributed (observed at 37 bits against an 18-bit
-    ceiling, where the server avatar landed at 3). Both are hashed rather than
-    just the server one, because most members have never set a server avatar
-    and older images predate whatever they have set since.
-    """
-    urls = []
-    if guild_id and server_avatar:
-        urls.append(f'https://cdn.discordapp.com/guilds/{guild_id}/users/{uid}'
-                    f'/avatars/{server_avatar}.png?size=64')
-    if global_avatar:
-        urls.append(f'https://cdn.discordapp.com/avatars/{uid}/{global_avatar}.png?size=64')
-    return tuple(h for h in (_download_avatar_hash(session, u) for u in urls)
-                 if h is not None)

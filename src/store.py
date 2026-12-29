@@ -83,10 +83,15 @@ MAX_BUTTONS_PER_ROW = 5
 # The channels a server points the bot at, by the attribute each is stored
 # under: where the daily board posts, where the sticky lives when that is not
 # the board channel, and the extra channels results are read from. Results
-# count in every one of them (input_channels).
-BOARD_CHANNEL, STICKY_CHANNEL, EXTRA_INPUTS = (
-    'board_channel_id', 'sticky_channel_id', 'extra_input_channel_ids')
-CHANNEL_FIELDS = (BOARD_CHANNEL, STICKY_CHANNEL, EXTRA_INPUTS)
+# count in every one of those (input_channels). The last two hold one picture
+# each, kept up to date in place, and nothing is read from them.
+BOARD_CHANNEL, STICKY_CHANNEL, EXTRA_INPUTS, LIVE_CHANNEL, LEADERBOARD_CHANNEL = (
+    'board_channel_id', 'sticky_channel_id', 'extra_input_channel_ids',
+    'live_channel_id', 'leaderboard_channel_id')
+CHANNEL_FIELDS = (BOARD_CHANNEL, STICKY_CHANNEL, EXTRA_INPUTS, LIVE_CHANNEL,
+                  LEADERBOARD_CHANNEL)
+# Where the message that holds each of those pictures is recorded.
+KEPT_MESSAGES = {LIVE_CHANNEL: 'live_message', LEADERBOARD_CHANNEL: 'leaderboard_message'}
 
 # The sticky's every-minute pass reads each scores channel, so every extra one
 # is another Discord read a minute, for as long as the server has it. Small
@@ -203,6 +208,11 @@ OFF_ROTATION_MODES = (
     ('shown', 'Shown', 'Listed under the scored games, for zero points'),
     ('hidden', 'Hidden', 'Left off the board entirely'),
 )
+# Which games the day's Top scores are picked from.
+TOP_SCORES_MODES = (
+    ('scored', "The day's scoring games", 'Its rotation, or every game while that is off'),
+    ('all', 'Every game', 'Those outside the rotation too'),
+)
 # The points scale. The values are game_parser's: the semantics live with
 # points_per_game, this is only the menu.
 SCORING_MODES = (
@@ -231,8 +241,9 @@ def _strings(value):
 
 CONFIG_FIELDS = [
     # Basics: where the bot posts and reads, its clock, which features run,
-    # and the points scale. A server with no board channel is handed this
-    # form by /setup itself, since nothing else it could set would post.
+    # and the points scale. A server's first /setup saves the channel it was run
+    # in as the board channel and opens this form on it, since nothing else it
+    # could set would post without one.
     ConfigField(BOARD_CHANNEL, section='basics', label='Board channel',
                 describe='Where the daily board posts. Results posted here count too.'),
     # Read like the board channel and the sticky's, and reacted in, but posted
@@ -348,15 +359,15 @@ CONFIG_FIELDS = [
                 label='Days of boards kept pinned', unit='day', minimum=1,
                 maximum=PIN_CAP,
                 describe=f'1-{PIN_CAP}. Pins are shared with everything else pinned in the channel.'),
-    # On the placement scale first place is worth the day's whole turnout, so
-    # a player who skipped a scored game has already been ranked under
-    # everyone in it; on by default, the board says so. A server that reads
-    # that as a callout rather than an explanation turns it off, and the
-    # scale is unchanged either way -- this moves nobody's points.
-    ConfigField('daily_shame', default=True, coerce=bool, section='board',
-                label='DNF lines',
-                describe='List who skipped each scored game as \U0001F4A9 DNF '
-                         '(placement scoring only)'),
+
+    # Channels of their own for the two pictures that stay put: off until one is
+    # picked, and left empty again they are taken down.
+    ConfigField(LIVE_CHANNEL, section='channels', label='Live scores channel',
+                describe='One message with the scoreboard, updated as results come in. '
+                         'Leave empty for none.'),
+    ConfigField(LEADERBOARD_CHANNEL, section='channels', label='Leaderboard channel',
+                describe='One message with the last 30 days and all time, updated with each board. '
+                         'Leave empty for none.'),
 
     # Score only a rotating subset of the rotation's games each day. The two swap
     # thresholds are separate from the minimum_players display gate, and from
@@ -419,8 +430,11 @@ CONFIG_FIELDS = [
                 section='commentary', label='Messages',
                 describe='Which kinds of commentary post'),
     ConfigField('commentary_midday_hour', default=13, coerce=int, section='commentary',
-                label='Midday standings at', unit='clock', minimum=0, maximum=23,
-                describe='When the standings so far post, once a day, if anyone has scored by then'),
+                label='Top scores at', unit='clock', minimum=0, maximum=23,
+                describe="When the day's best results so far post, if there are any by then"),
+    ConfigField('commentary_top_scores', default='scored',
+                coerce=_choice(TOP_SCORES_MODES, 'scored'), section='commentary',
+                label='Top scores shows', choices=TOP_SCORES_MODES),
     ConfigField('commentary_last_call_hours', default=3, coerce=int, section='commentary',
                 label='Last call', unit='hour', minimum=0, maximum=12,
                 describe='Hours before the day closes that streaks about to break are named; 0 is off'),
@@ -429,8 +443,9 @@ CONFIG_FIELDS = [
                 describe="Hours since a player's last result before the nudge names them"),
 
     # Run markers, written by the daily lambda. last_posted_day is the post
-    # gate; last_finalized_day is diagnostic only -- nothing reads it, it just
-    # records how far aggregates have been folded (see set_last_finalized).
+    # gate; last_finalized_day is how far the days on record and the aggregates
+    # over them run (see set_last_finalized), board posted or not: what the
+    # leaderboard, /stats and the streak milestones go by.
     ConfigField('last_finalized_day'),
     ConfigField('last_posted_day'),
 
@@ -449,6 +464,13 @@ CONFIG_FIELDS = [
     # it outlasts, and the next refusal is news. An ISO timestamp, like
     # missing_since, so it also answers "refused since when?".
     ConfigField('board_refused_since'),
+
+    # The message each picture channel keeps its picture in: the channel it is
+    # in, its id, and a key for what it shows (pictures.keep_posted). Written by
+    # the one pass that keeps it, the sticky lambda's for the live scores and
+    # the daily lambda's for the leaderboard.
+    ConfigField('live_message'),
+    ConfigField('leaderboard_message'),
 
     # Rotation state, written only by the daily lambda (set_rotation), like
     # the run markers: rotation_games is the key list scored on rotation_day.
@@ -831,6 +853,13 @@ def query_aggs(pk):
     return {it['SK']: it for it in items}
 
 
+def known_players(aggs):
+    """Everyone who has had a result on a board, off a guild's aggregates
+    ({SK: item}, see query_aggs)."""
+    return {uid for sk, item in aggs.items() if sk.startswith(GAME_AGG_PREFIX)
+            for uid in item.get('players') or ()}
+
+
 def batch_get(keys, strict=False):
     """Items for explicit {'PK','SK'} key dicts (caller must dedupe).
 
@@ -860,7 +889,7 @@ def fetch_days(guild_id, start_day, end_day):
     """Decoded DAY# items for start..end inclusive, ascending.
 
     A day with no plays is never written, so absence means "no plays".
-    Each entry is {'day', 'games': {game: {uid: {'score', 'points'}}}, 'puzzles'}.
+    Each entry is a day_data.
     """
     items = _query_all(KeyConditionExpression=Key('PK').eq(guild_pk(guild_id)) &
                        Key('SK').between(day_sk(start_day), day_sk(end_day)))
@@ -872,6 +901,14 @@ def get_crown(guild_id):
     GetItem rather than the cached aggregate partition (scoreboard.guild_aggs),
     so the sticky hands the crown on as soon as the board has."""
     return table().get_item(Key={'PK': guild_pk(guild_id), 'SK': CROWN_AGG_SK}).get('Item')
+
+
+def get_server_agg(guild_id):
+    """The server's own streak and totals, or None before its first fold. Read
+    past the cache as get_crown is, for the leaderboard, and consistently: its
+    channel keeps for a day what is drawn moments after the fold."""
+    return table().get_item(Key={'PK': guild_pk(guild_id), 'SK': SERVER_AGG_SK},
+                            ConsistentRead=True).get('Item')
 
 
 def effective_config(item):
@@ -904,26 +941,16 @@ def get_config(guild_id):
     return effective_config(item) if item else None
 
 
-CONFIGS_TTL_SECONDS = 120
-_configs_cache = None   # (expires, [configs])
-
-
 def all_configs():
     """Effective configs for every set-up guild -- one small Query. This is
     the fan-out source for both scheduled lambdas.
 
-    Cached briefly: the sticky schedule calls this every minute for data that
-    changes only through /setup, so a short TTL removes most of the reads at
-    the cost of a /setup change taking up to CONFIGS_TTL_SECONDS to reach the
-    sticky. Callers treat the returned configs as read-only.
+    Read afresh on every tick, the sticky's every-minute one included: a pass
+    still holding the settings from before a /setup save would put the sticky
+    back in the channel the save just moved it out of, where nothing would ever
+    take it down again.
     """
-    global _configs_cache
-    if _configs_cache and _configs_cache[0] > time.monotonic():
-        return _configs_cache[1]
-    items = _query_all(KeyConditionExpression=Key('PK').eq(GUILDS_PK))
-    configs = [effective_config(it) for it in items]
-    _configs_cache = (time.monotonic() + CONFIGS_TTL_SECONDS, configs)
-    return configs
+    return [effective_config(it) for it in config_items()]
 
 
 def config_items():
@@ -974,37 +1001,41 @@ def hold_game_choice(guild_id, name, game_key, enabled):
     return True
 
 
-def write_day(guild_id, day, results, points_by_game, puzzle_numbers, rotation=None,
-              scoring=None):
-    """Freeze one day's parsed results as the durable archive item.
+def day_data(day, results, points_by_game, puzzle_numbers, rotation=None, scoring=None):
+    """One day's parsed results in the shape fetch_days hands a day back in,
+    which is how history.build_day reads one, archived or still open.
 
-    Points are stored per player per game so historical rollups survive future
-    scoring-rule changes. Returns False (and writes nothing) on a no-play day.
-    rotation is the key list that governed the day, archived so rollups can
-    tell scored results from off-rotation ones; None (feature off, stale
-    state, backfilled history) archives an unrestricted day. scoring is the
-    scale the points were frozen on (a game_parser.SCORING_* value), archived
-    for the same reason; None leaves it unrecorded.
+    Points are kept per player per game so historical rollups survive future
+    scoring-rule changes. rotation is the key list that governed the day, so
+    rollups can tell scored results from off-rotation ones; None (feature off,
+    stale state, backfilled history) makes it an unrestricted day. scoring is
+    the scale the points were given on (a game_parser.SCORING_* value), for the
+    same reason; None leaves it unrecorded.
     """
     games = {}
     for game_key, scores in results.items():
-        if not scores:
-            continue
-        pts = points_by_game.get(game_key, {})
-        games[game_key] = {uid: {'score': score, 'points': pts.get(uid, 0)}
-                           for uid, score in scores.items()}
-    if not games:
-        return False
-    players = {uid for scores in games.values() for uid in scores}
-    data = {'games': games, 'puzzles': puzzle_numbers}
+        if scores:
+            pts = points_by_game.get(game_key, {})
+            games[game_key] = {uid: {'score': score, 'points': pts.get(uid, 0)}
+                               for uid, score in scores.items()}
+    data = {'day': day, 'games': games, 'puzzles': puzzle_numbers}
     if rotation is not None:
         data['rotation'] = sorted(rotation)
     if scoring is not None:
         data['scoring'] = scoring
+    return data
+
+
+def write_day(guild_id, data):
+    """Freeze one day (its day_data) as the durable archive item. Returns False,
+    and writes nothing, on a no-play day."""
+    if not data['games']:
+        return False
+    players = {uid for scores in data['games'].values() for uid in scores}
     table().put_item(Item={
-        'PK': guild_pk(guild_id), 'SK': day_sk(day), 'day': day,
+        'PK': guild_pk(guild_id), 'SK': day_sk(data['day']), 'day': data['day'],
         'player_count': len(players),
-        'data': json.dumps(data, default=str),
+        'data': json.dumps({k: v for k, v in data.items() if k != 'day'}, default=str),
     })
     return True
 
@@ -1258,6 +1289,27 @@ def clear_board_refused(guild_id):
     except ClientError as e:
         if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
             raise
+
+
+def swap_kept_message(guild_id, field, was, now):
+    """Record `now` as the message a picture channel's picture is in (None for
+    none any more), in place of `was`, what the caller's config said. False when
+    another run has recorded one since, so a double-fired tick that posted a
+    second message knows to take it back down. field is one of KEPT_MESSAGES'."""
+    values = {name: message for name, message in ((':was', was), (':now', now)) if message}
+    try:
+        table().update_item(
+            Key={'PK': GUILDS_PK, 'SK': config_sk(guild_id)},
+            UpdateExpression=f'SET {field} = :now' if now else f'REMOVE {field}',
+            ConditionExpression=(f'{field} = :was' if was else
+                                 f'attribute_exists(SK) AND attribute_not_exists({field})'),
+            ExpressionAttributeValues=values,
+        )
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+        return False
+    return True
 
 
 def set_rotation(guild_id, day, game_keys, prev_day=None, prev_games=()):

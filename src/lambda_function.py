@@ -6,19 +6,20 @@ import traceback
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from game_parser import (format_scoreboard_components, make_timestamp_checker,
-                         build_games, points_per_game, compute_puzzle_numbers,
-                         next_rotation, game_sort_key, game_link_button,
-                         scoring_players)
+import requests
+
+from game_parser import (build_games, compute_puzzle_numbers, next_rotation,
+                         game_sort_key, game_link_button, scoring_players)
 from scoreboard import (
     DISCORD_API_BASE, make_session, fetch_day, merged, fetch_bot_guild_ids,
-    reference_date, parse_results, build_avatar_pool, build_name_map,
-    is_scoreboard_message, gather_streaks, guild_aggs, forget_aggs, player_aggs_loader,
+    reference_date, is_scoreboard_message, guild_aggs, forget_aggs, send,
     send_commentary, bot_missing_permissions, permission_list, permission_names,
     FLAG_SUPPRESS_EMBEDS, FLAG_SUPPRESS_NOTIFICATIONS, FLAG_IS_COMPONENTS_V2,
     MAX_BUTTONS_PER_ROW, MAX_ACTION_ROWS, CHANNEL_NEEDS,
 )
 import commentary
+from pictures import Showing, keep_posted, names_line, post_silently, scoreboard_picture
+from server_day import read_day, server_leaderboard
 import store
 
 # Global bot identity only -- every per-server setting (channels, timezone,
@@ -29,20 +30,36 @@ DISCORD_BOT_ID = os.getenv('DISCORD_BOT_ID') or 0
 _session = make_session(DISCORD_BOT_TOKEN)
 
 
-def send_message(channel_id, components, allowed_mentions=None, flags=FLAG_IS_COMPONENTS_V2):
-    """Post a Components V2 message. The daily board pings the players it
-    names; a caller that wants its mentions rendered silently (the midday
-    board) passes allowed_mentions={'parse': []} and the silent flag."""
-    url = f'{DISCORD_API_BASE}/channels/{channel_id}/messages'
-    payload = {
-        'components': components,
-        'flags': flags,
-        'allowed_mentions': allowed_mentions or {'parse': ['users']},
-    }
-    response = _session.post(url, json=payload)
-    response.raise_for_status()
+def refused(error):
+    """True when Discord turned the request behind `error` down, so nothing
+    came of it. After any other failure it may have gone through all the same."""
+    response = getattr(error, 'response', None)
+    return response is not None and 400 <= response.status_code < 500
 
-    return response.json()
+
+def post_board(channel_id, covered, live=False):
+    """Post the board of a day (a ServerDay) and return the message: its picture
+    over a line naming everyone on it, since a picture pings nobody. A day with
+    nothing to draw goes out in words, and so does one whose picture can't be
+    drawn or is turned away, so a server gets its board either way. live says
+    the day is still open."""
+    def post(components, picture=None):
+        return send(_session, 'POST', f'{DISCORD_API_BASE}/channels/{channel_id}/messages',
+                    {'components': components, 'flags': FLAG_IS_COMPONENTS_V2,
+                     'allowed_mentions': {'parse': ['users']}}, picture)
+    try:
+        board = covered.board(closed=not live)
+        if board.day.games:
+            return post([{'type': 10, 'content': names_line(board)}],
+                        scoreboard_picture(board, covered.roster))
+    except Exception as e:
+        # A board that may have landed isn't posted again here: the next tick
+        # looks for it first (scoreboard_posted_today).
+        if isinstance(e, requests.RequestException) and not refused(e):
+            raise
+        traceback.print_exc()
+        print('board: no picture of it, posting it in words')
+    return post(covered.text_board(live=live))
 
 
 def list_pins(channel_id):
@@ -133,14 +150,19 @@ def rotate_pin(channel_id, message_id, keep, bot_id=None):
         return f'pin: FAILED {_pin_error(e)} ({prune})'
 
 
-def persist_results(cfg, results, puzzle_numbers, ref_date, games, rotation=None,
-                    write=True):
-    """SPEC.md write path: freeze the day and fold streak aggregates.
+def persist_results(covered, write=True):
+    """SPEC.md write path: freeze the day (a ServerDay) and fold streak aggregates.
 
     Runs BEFORE the scoreboard renders (the board displays the exact streaks
     this fold produces, including break callouts) and never raises --
     persistence problems must not break the user-facing post, which simply
     goes out streak-less.
+
+    Every counted game is scored and frozen, off-rotation ones included -- the
+    rotation narrows the board, not the archive. It does set the scale its own
+    games freeze on, so what the item stores for them is what the board shows.
+    The points double as the streak-eligibility signal: finalize_day counts a
+    play only where points landed.
 
     write=False does everything except touch the table. A throwaway parse must
     never land on real history: write_day's put_item is unconditional, and a
@@ -151,27 +173,19 @@ def persist_results(cfg, results, puzzle_numbers, ref_date, games, rotation=None
     fold still runs either way, so the parse -> points path stays covered by
     the routine post-change test event.
     """
+    gid, day = covered.cfg['guild_id'], covered.day
     try:
-        day = store.day_str(ref_date)
-        # Every counted game is scored and frozen, off-rotation ones included
-        # -- the rotation narrows the board, not the archive. It does set the
-        # scale its own games freeze on, so what the item stores for them is
-        # what the board printed. Doubles as the streak-eligibility signal:
-        # finalize_day counts a play only where points landed.
-        points_by_game = points_per_game(results, games, cfg['minimum_players'],
-                                         rotation, cfg['scoring'])
         if not write:
-            n_scored = sum(1 for pts in points_by_game.values() if pts)
+            n_scored = sum(1 for pts in covered.points.values() if pts)
             return f'store: dry run, would write day={day} ({n_scored} scored games)'
-        archived = store.write_day(cfg['guild_id'], day, results, points_by_game,
-                                   puzzle_numbers, rotation, cfg['scoring'])
+        archived = store.write_day(gid, covered.item)
         try:
-            stats = store.finalize_day(cfg['guild_id'], day, results, points_by_game,
-                                       [g.key for g in games], rotation)
+            stats = store.finalize_day(gid, day, covered.results, covered.points,
+                                       [g.key for g in covered.games], covered.rotation)
         finally:
             # The parse read the aggregates to order the games, and cached
             # them; the fold has just rewritten them, folded or failed halfway.
-            forget_aggs(cfg['guild_id'])
+            forget_aggs(gid)
         return (f'store: day={day} archived={archived} '
                 f'aggs updated={stats["updated"]} skipped={stats["skipped"]}')
     except Exception as e:
@@ -191,12 +205,10 @@ def announce_rotation(channel_id, rotation, games, streaks):
     hours_after_midnight) has both on one tick and gets it once. A guild with
     rotation_announce off gets neither -- see the caller's announce_due.
 
-    Deliberately a plain message, NOT flag 32768: is_scoreboard_message() keys
-    on that flag, so a components-v2 follow-up would hijack the sticky's
-    Yesterday link and the posted-today dedup scan. A plain message still
-    carries link-button rows, and none of them is custom_id 'sticky_play', so
-    the sticky pass never mistakes it for a sticky either. Silent and
-    un-embedded -- the pinned board sits directly above -- and never pinned.
+    A plain message is all a line of text over link buttons needs, and none of
+    them is custom_id 'sticky_play', so the sticky pass never mistakes it for a
+    sticky. Silent and un-embedded -- the pinned board sits directly above --
+    and never pinned.
     """
     rot = set(rotation)
     todays = sorted((g for g in games if g.key in rot),
@@ -384,12 +396,6 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
                             days_back=days_back)
     day = store.day_str(scored)
     today_day = store.day_str(today)
-    # The rotation that governed the day being scored (or None: unrestricted).
-    # Today's draw has usually already shifted it into the previous slot by now;
-    # before the first draw ever lands, and after any gap, this is None -- the
-    # board scores everything and the rotation starts from today instead.
-    rotation = store.current_rotation(cfg, day)
-
     blocked = post_blocked(cfg, is_test, now_local, day)
     board_due = blocked is None
     # Monotonic in the day, exactly like set_rotation's condition: a stored draw
@@ -399,24 +405,15 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
     # Test runs settle the rotation whatever the clock says: a throwaway draw on
     # a fresh day, the live set otherwise, and neither is ever written.
     rotation_due = draw_due or (cfg['rotation_enabled'] and is_test)
-    # The rotation stage wants the same parse the board does, for two reasons.
-    # Swap mode earns membership from the closed day's participation -- but only
-    # when a rotation it can seed from actually governed that day. Every mode
-    # needs it for the announcement's streak ordering: the aggregates are not
-    # folded through the closed day until the board runs at post hour, which is
-    # hours after this tick, so the parse is the only record of that day here.
-    needs_counts = rotation_due
     if not board_due and not rotation_due:
         return blocked
 
     # One fetch and one parse of the closed day, shared by both stages: every
     # scores channel, read as one.
-    by_channel, messages, results, streaks = {}, None, None, None
-    if board_due or needs_counts:
-        by_channel = fetch_day(_session, store.input_channels(cfg), scored, tz,
-                               cfg['hours_after_midnight'])
-        messages = merged(by_channel)
-        note(f'fetched {len(messages)} messages from {len(by_channel)} channel(s)')
+    by_channel = fetch_day(_session, store.input_channels(cfg), scored, tz,
+                           cfg['hours_after_midnight'])
+    messages = merged(by_channel)
+    note(f'fetched {len(messages)} messages from {len(by_channel)} channel(s)')
 
     if board_due:
         if not messages:
@@ -431,56 +428,38 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
             board_due = False
             blocked = f'scoreboard already in channel; marked {day} posted'
 
-    if board_due or needs_counts:
-        checker = make_timestamp_checker(scored, tz, cfg['hours_after_midnight'],
-                                         cfg['time_window_hours'])
-        avatar_pool = build_avatar_pool(_session, messages, checker, gid)
-        note(f'avatar pool has {len(avatar_pool)} users')
-        results, puzzle_numbers = parse_results(
-            messages, scored, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-            keys=store.counted_games(cfg), guild_id=gid, avatar_hashes=avatar_pool,
-        )
-        note(f'parsed {sum(len(v) for v in results.values())} game results')
+    # The rotation stage wants the same parse the board does, for two reasons.
+    # Swap mode earns membership from the closed day's participation -- but only
+    # when a rotation it can seed from actually governed that day. Every mode
+    # needs it for the announcement's streak ordering: the aggregates are not
+    # folded through the closed day until the board runs at post hour, which is
+    # hours after this tick, so the parse is the only record of that day here.
+    covered = None
+    if board_due or rotation_due:
+        covered = read_day(_session, cfg, scored, messages)
+        note(f'parsed {sum(len(v) for v in covered.results.values())} game results')
 
     parts, response = [], None
 
     # Day start first: the draw lands and persists before the board goes out,
     # so a post that fails can never cost the day its rotation. Announcing is a
-    # separate step below -- it has to sit UNDER the board in the channel, and
-    # it wants the board's streak bundle when there is one.
+    # separate step below -- it has to sit UNDER the board in the channel.
     rotation_today = None
     if draw_due:
-        rotation_today = draw_rotation(cfg, is_test, day, today_day, results)
+        rotation_today = draw_rotation(cfg, is_test, day, today_day, covered.results)
         drew = (f'rotation {today_day}: {", ".join(rotation_today)}' if rotation_today
                 else 'rotation: no games to draw from')
         note(drew)
         parts.append(drew)
 
     if board_due:
-        games = build_games(puzzle_numbers, store.counted_games(cfg))
         # Two independent reasons to hold the write back: a test run must leave
         # the table exactly as it found it, and an open day has no business
-        # being archived at all. Reads are unaffected -- gather_streaks below
-        # still renders real streaks either way.
-        note(persist_results(cfg, results, puzzle_numbers, scored, games, rotation,
-                             write=not is_test and days_back >= 1))
-
-        streaks = gather_streaks(gid, scored, results, games, cfg['minimum_players'])
-        # live only for the days_back=0 preview: that board's day is still
-        # open, so an empty one means "nobody has played yet", while the
-        # scheduled board's day is closed and means "nobody played".
-        components = format_scoreboard_components(results, scored, puzzle_numbers,
-                                                  minimum_players=cfg['minimum_players'],
-                                                  streaks=streaks,
-                                                  counted=store.counted_games(cfg),
-                                                  rotation=rotation,
-                                                  rotation_off=cfg['rotation_off_mode'],
-                                                  names=build_name_map(messages),
-                                                  scoring=cfg['scoring'],
-                                                  live=(days_back == 0),
-                                                  no_shows=cfg['daily_shame'])
+        # being archived at all. Reads are unaffected: the board still shows
+        # real streaks either way.
+        note(persist_results(covered, write=not is_test and days_back >= 1))
         post_to = test_channel_id if is_test else board
-        response = send_message(post_to, components=components)
+        response = post_board(post_to, covered, live=days_back == 0)
         note('posted scoreboard')
         parts.append(f'TEST: posted {day} scoreboard to {post_to}' if is_test
                      else f'posted {day}')
@@ -509,31 +488,20 @@ def process_guild(cfg, is_test, test_channel_id, days_back=1):
         # gets the announcement where the board would be.
         channel = test_channel_id if is_test else board
         todays_games = build_games(compute_puzzle_numbers(today), store.counted_games(cfg))
-        if streaks is None:
-            # No board this tick, so no bundle to reuse: build the one the board
-            # will build at post hour. It has to be the CLOSED day's bundle, not
-            # today's. The fold runs at post hour, hours after this, so the
-            # aggregates here still stop at the day before the closed one --
-            # gathering for today would ask display_streak "alive through
-            # yesterday?" of a table that has never seen yesterday and get 0 for
-            # every game, collapsing the streak tier of the ordering below.
-            # Gathering for `scored` lets it fold that day in from the parse.
-            streaks = gather_streaks(gid, scored, results, todays_games,
-                                     cfg['minimum_players'])
+        # The CLOSED day's streaks, not today's. On a tick without a board the
+        # fold is still hours off, so the aggregates stop at the day before the
+        # closed one -- gathering for today would ask display_streak "alive
+        # through yesterday?" of a table that has never seen yesterday and get
+        # 0 for every game, collapsing the streak tier of the ordering below.
+        streaks = covered.streaks
         if streaks:
-            # ...then re-base that bundle from the closed day onto today. A
-            # streak alive through the day BEFORE it still reads live there
-            # (it was still extendable then), but nothing that went unscored
-            # on the closed day carries a streak into this one. The board's own
-            # bundle, on a tick that posted one, is gathered for that same
-            # closed day, so it needs the identical re-basing -- hence a copy
-            # here rather than a branch above.
-            scorers = scoring_players(results, todays_games, cfg['minimum_players'])
-            streaks = dict(streaks)
-            streaks['games'] = {k: (v if scorers.get(k) else 0)
-                                for k, v in streaks['games'].items()}
-            if not any(scorers.values()):
-                streaks['server'] = 0
+            # ...then re-based from the closed day onto today. A streak alive
+            # through the day BEFORE it still reads live there (it was still
+            # extendable then), but nothing that went unscored on the closed day
+            # carries a streak into this one.
+            scorers = scoring_players(covered.results, covered.games, cfg['minimum_players'])
+            streaks = {**streaks, 'games': {key: n if scorers.get(key) else 0
+                                            for key, n in streaks['games'].items()}}
         announce_rotation(channel, todays_rotation, todays_games, streaks)
         # The draw line above already lists the games on a tick that drew them.
         announced = f'announced {today_day}'
@@ -582,11 +550,12 @@ def board_refused(cfg, error):
 def board_missing_permissions(channel_id):
     """What the board needs in channel_id that the bot doesn't hold. A channel
     the bot can't see answers nothing about the rest, so that is all of it."""
+    needs = CHANNEL_NEEDS[store.BOARD_CHANNEL]
     r = _session.get(f'{DISCORD_API_BASE}/channels/{channel_id}')
     if r.status_code == 403:
-        return CHANNEL_NEEDS
+        return needs
     r.raise_for_status()
-    return bot_missing_permissions(_session, r.json(), CHANNEL_NEEDS, DISCORD_BOT_ID)
+    return bot_missing_permissions(_session, r.json(), needs, DISCORD_BOT_ID)
 
 
 def note_board_refused(cfg):
@@ -642,37 +611,23 @@ def end_board_refusal(cfg):
 # post, and records the outcome. See the module docstring there for the shape.
 
 def build_tick(cfg, now_local):
-    """Everything commentary.evaluate needs about this guild's day: one fetch
-    of the scores channels, its parse, the streak bundle, the aggregate
-    partition, the day's state. Per-player aggregates are fetched lazily and
-    memoized: of this cadence's kinds only the last call reads them, and only
-    on the ticks it is due."""
-    gid = cfg['guild_id']
-    tz = now_local.tzinfo
+    """Everything commentary.evaluate needs about this guild's day: one read
+    of the scores channels, the aggregate partition, the day's state."""
+    gid, tz = cfg['guild_id'], now_local.tzinfo
     today = reference_date(now_local, tz, cfg['hours_after_midnight'])
-    messages = merged(fetch_day(_session, store.input_channels(cfg), today, tz,
-                                cfg['hours_after_midnight']))
-    checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
-                                     cfg['time_window_hours'])
-    avatar_pool = build_avatar_pool(_session, messages, checker, gid)
-    posts = []
-    results, puzzle_numbers = parse_results(
-        messages, today, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-        keys=store.counted_games(cfg), guild_id=gid, avatar_hashes=avatar_pool, posts=posts)
-    games = build_games(puzzle_numbers, store.counted_games(cfg))
-    streaks = gather_streaks(gid, today, results, games, cfg['minimum_players'])
+    so_far = read_day(_session, cfg, today, merged(
+        fetch_day(_session, store.input_channels(cfg), today, tz, cfg['hours_after_midnight'])))
     try:
         aggs = guild_aggs(gid)
     except Exception as e:
         print(f'commentary: aggregate read failed, no roster -- {type(e).__name__}: {e}')
         aggs = {}
     try:
-        state = store.get_commentary(gid, store.day_str(today))
+        state = store.get_commentary(gid, so_far.day)
     except Exception as e:
         print(f'commentary: state read failed, starting blank -- {type(e).__name__}: {e}')
         state = {}
-    return commentary.make_tick(cfg, now_local, messages, results, puzzle_numbers, posts,
-                                streaks, aggs, player_aggs_loader(gid), state, DISCORD_BOT_ID)
+    return commentary.make_tick(so_far, now_local, aggs, state, DISCORD_BOT_ID)
 
 
 def commentary_tick(cfg, is_test, test_channel_id, samples=False):
@@ -708,9 +663,46 @@ def commentary_tick(cfg, is_test, test_channel_id, samples=False):
     return f'commentary: posted {post.kind}'
 
 
+# --- The leaderboard channel ------------------------------------------------------
+
+def leaderboard_tick(cfg, is_test, test_channel_id):
+    """Keep the leaderboard channel's picture through the last day on record. It
+    is drawn once for each, so on most ticks there is nothing to do.
+
+    The config is read again, because the board stage may only just have moved
+    last_finalized_day on; a read too soon to see that leaves it to the next
+    hour. A test run posts the picture to the test channel and records nothing.
+    """
+    cfg = store.get_config(cfg['guild_id'])
+    end = cfg['last_finalized_day']
+    if not end:
+        return 'leaderboard: waiting for a first day'
+    if not is_test:
+        did = keep_posted(_session, cfg, store.LEADERBOARD_CHANNEL,
+                          Showing(end, lambda: server_leaderboard(_session, cfg)))
+        return f'leaderboard: {did}'
+    picture = server_leaderboard(_session, cfg)
+    if picture is None:
+        return 'leaderboard: nothing to show yet'
+    post_silently(_session, test_channel_id, picture)
+    return f'TEST: posted the leaderboard through {end} to {test_channel_id}'
+
+
+def attempt(name, stage, *args):
+    """(what one stage of a guild's tick did, what stopped it or None). Each
+    stands in its own right: a failed board must not cost the hour its
+    commentary, nor the reverse."""
+    try:
+        return stage(*args), None
+    except Exception as e:
+        traceback.print_exc()
+        return f'{name} FAILED {type(e).__name__}: {e}', e
+
+
 def lambda_handler(event, context):
-    """Hourly tick: for every guild, post the daily scoreboard if it is due and
-    draw today's rotation if the day has rolled over.
+    """Hourly tick: for every guild, post the daily scoreboard if it is due,
+    draw today's rotation if the day has rolled over, post what the commentary
+    has to say this hour, and bring the leaderboard up to date.
 
     One rule per stage rather than one schedule per guild: the tick fires every
     hour and each guild's own timezone, day-start hour and post hour decide what
@@ -730,6 +722,8 @@ def lambda_handler(event, context):
                        'samples' posts one example of every message kind
                        instead. Absent, a test run does what a real one
                        does: the stage runs for guilds that have it on.
+      leaderboard      the same for the leaderboard: test mode only, and true
+                       posts every guild's, channel or no channel.
     """
     event = event if isinstance(event, dict) else {}
     is_test = 'test' in event
@@ -753,7 +747,7 @@ def lambda_handler(event, context):
         configs = [c for c in configs if c['guild_id'] == str(event['guild_id'])]
 
     # Guilds the bot is no longer in are dropped before any work is done. The
-    # reconcile gets its own guard, like the two stages below: a Discord
+    # reconcile gets its own guard, like the stages below: a Discord
     # hiccup here must not cost the hour its boards. When it cannot run -- a
     # test run, or a failed call -- the stored marks stand in for it.
     stored_marks = {c['guild_id'] for c in configs if c['missing_since']}
@@ -769,30 +763,27 @@ def lambda_handler(event, context):
     configs = [c for c in configs if c['guild_id'] not in absent]
 
     commentary_mode = event.get('commentary') if is_test else None
+    leaderboard_mode = event.get('leaderboard') if is_test else None
+    every_stage = not (commentary_mode or leaderboard_mode)
 
     summary = {}
     for cfg in configs:
         gid = cfg['guild_id']
         parts = []
-        # The third stage stands in its own right: a failed board must not cost
-        # the hour its commentary, nor the reverse. That takes two guards side
-        # by side -- one wrapping the other only ever protected one direction,
-        # since a raise in the board skips everything after it in the block.
-        if not commentary_mode:
-            try:
-                parts.append(process_guild(cfg, is_test, test_channel_id, days_back))
-            except Exception as e:
-                traceback.print_exc()
-                parts.append(f'FAILED {type(e).__name__}: {e}')
-                if not is_test and board_refused(cfg, e):
-                    parts.append(note_board_refused(cfg))
-        if commentary_mode or (cfg['commentary_enabled'] and cfg[store.BOARD_CHANNEL]):
-            try:
-                parts.append(commentary_tick(cfg, is_test, test_channel_id,
-                                             samples=commentary_mode == 'samples'))
-            except Exception as e:
-                traceback.print_exc()
-                parts.append(f'commentary FAILED {type(e).__name__}: {e}')
+        if every_stage:
+            did, error = attempt('board', process_guild, cfg, is_test, test_channel_id, days_back)
+            parts.append(did)
+            if error and not is_test and board_refused(cfg, error):
+                parts.append(note_board_refused(cfg))
+        if commentary_mode or (every_stage and cfg['commentary_enabled']
+                               and cfg[store.BOARD_CHANNEL]):
+            did, _ = attempt('commentary', commentary_tick, cfg, is_test, test_channel_id,
+                             commentary_mode == 'samples')
+            parts.append(did)
+        if leaderboard_mode or (every_stage and (cfg[store.LEADERBOARD_CHANNEL]
+                                                 or cfg['leaderboard_message'])):
+            did, _ = attempt('leaderboard', leaderboard_tick, cfg, is_test, test_channel_id)
+            parts.append(did)
         summary[gid] = '; '.join(parts)
         print(f'guild {gid}: {summary[gid]}')
 

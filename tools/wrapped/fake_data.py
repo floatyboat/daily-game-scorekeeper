@@ -5,14 +5,11 @@
 import json
 import os
 import random
-import sys
 from datetime import datetime, timedelta
 
-from paths import DATA, SRC
-
-sys.path.insert(0, SRC)
-from game_parser import build_games, compute_points, compute_puzzle_numbers  # noqa: E402
-from server_year import YEAR  # noqa: E402
+from paths import DATA
+from game_parser import build_games, compute_points, compute_puzzle_numbers
+from server_year import YEAR
 
 R = random.Random(4)
 SCORES = {

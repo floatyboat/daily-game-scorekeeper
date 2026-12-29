@@ -9,7 +9,8 @@ import statistics
 from collections import Counter, namedtuple
 from datetime import datetime
 
-from server_year import SPECS, as_date
+import paths  # noqa: F401  (puts src/ on the path)
+from history import SPECS, as_date
 
 REGULAR_DAYS = 20      # fewer days played than this and a player is a Drop-In
 MIN_RESULTS = 20       # what a rate needs under it

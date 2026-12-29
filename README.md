@@ -1,7 +1,7 @@
-### ➕ [Add the bot to your Discord server](https://discord.com/oauth2/authorize?client_id=1425892168471548006&scope=bot+applications.commands&permissions=2251799813762112)
+### ➕ [Add the bot to your Discord server](https://discord.com/oauth2/authorize?client_id=1425892168471548006&scope=bot+applications.commands&permissions=2251799813794880)
 
-Then run `/setup` in the server and pick the channel for the daily board, where people
-post their results too — that's the whole setup.
+Then run `/setup` in the channel you want the daily board in, where people post their
+results too — that's the whole setup.
 
 ---
 
@@ -17,12 +17,15 @@ By default, the app picks a rotation of games for the day for users to compete i
 
 | Surface | What it is |
 |---|---|
-| **Daily scoreboard** | Posted and pinned to the board channel once a day at the server's chosen hour: every game, ranked scores, a points summary, and the server's streaks. |
+| **Daily scoreboard** | A picture, posted and pinned to the board channel once a day at the server's chosen hour: a row for each game and a column for each player, with gold, silver and bronze in every game, the day's points, the server's streaks and each player's own. A line under it pings everyone who's on it. With only one game played, every result in it is drawn instead. |
+| **Live scores** | The same picture for today so far, in one message that's updated within a minute of each result. Off until an admin picks a channel for it. |
+| **Leaderboard** | One picture with the last 30 days beside all time: standings, champions, rivals, closest finishes, records and streaks, updated with each day's board. Off until an admin picks a channel for it. |
 | **Today's games** | Posted at the server's day start while rotation is on (the default): the rotating subset of games that scores today, as play links. Lands right under the board when the board posts at that same hour. Servers that would rather not have a second daily message can switch just this post off. |
 | **Now Playing sticky** | One message kept at the bottom of its channel (the board channel, unless it has one of its own): how much the server has played today, the 🏆 champion (whoever took the 👑 on the last board, with how many in a row), today's games as play buttons, the server streak in its heading, and **Games**, **Scores** and **Yesterday** underneath. |
 | **Reactions** | Within a minute of a result being posted, in any of the server's scores channels, the bot reacts to it with how it went (💯 aced, 😎 great, 🙂 good, 😬 rough, 💩 poop) and where it placed in that game at that moment (🥇 🥈 🥉, 👍 below third, nothing for the first to post). Great, good and rough are set per game; switch reactions off for one game on its **Settings** under Games in `/setup`, or for every game under Basics. |
 | **`/play`** | A private list of games as buttons, linking straight to each puzzle, ordered by what the server is actually playing: every game the server has **On /play** *except* the ones already on the sticky, so the two don't repeat; **`/play all:true`** puts them all in one list. |
-| **`/stats`** | A private view of your own streaks — overall, then game by game. Every streak on the board belongs to the server; this is where yours are. |
+| **`/stats`** | A private card of your own, everything you've done in the server: medals, records, how often you win each game, how you do against the players you meet most, and every streak, now and at its best. |
+| **`/leaderboard`** | A private copy of the leaderboard for whoever asks, whether or not the server keeps one in a channel. |
 | **`/suggest`** | Anyone can propose a game the bot doesn't support yet. |
 | **`/setup`** | Where admins configure the server (needs **Manage Server**). |
 
@@ -82,8 +85,8 @@ as *images* are included — see
 
 ## 1. Invite it
 
-Open the [invite link](https://discord.com/oauth2/authorize?client_id=1425892168471548006&scope=bot+applications.commands&permissions=2251799813762112),
-choose your server (you need **Manage Server** there) and authorize. It asks for six
+Open the [invite link](https://discord.com/oauth2/authorize?client_id=1425892168471548006&scope=bot+applications.commands&permissions=2251799813794880),
+choose your server (you need **Manage Server** there) and authorize. It asks for seven
 permissions and nothing else:
 
 | Permission | What it's for |
@@ -91,6 +94,7 @@ permissions and nothing else:
 | View Channel | Seeing the channels it's set up in |
 | Read Message History | Parsing results posted while it wasn't looking |
 | Send Messages | Posting the scoreboard and the sticky |
+| Attach Files | The scoreboard and every other picture |
 | Manage Messages | Stripping link previews off the sticky, collapsing duplicate stickies, deleting the Wordle app's daily recap (opt-in) |
 | Pin Messages | Pinning the daily board, and unpinning it once it ages out |
 | Add Reactions | Reacting to each result with how it went and where it placed |
@@ -99,17 +103,18 @@ Pin Messages is its own permission, not part of Manage Messages: Discord split i
 with the current pins API, so a server invited on the older four-permission integer
 (`76800`) posts its board fine and then fails the pin with `403 / 50013`.
 
-Add Reactions came later still, and only reactions use it. A server invited
-before it usually allows it anyway, since Discord gives it to `@everyone` by default;
-where reactions are restricted, grant it to the bot's role, or results go unreacted.
+Add Reactions and Attach Files came later still. A server invited before them usually
+allows both anyway, since Discord gives them to `@everyone` by default. Where they're
+restricted, grant them to the bot's role: without Add Reactions results go unreacted, and
+without Attach Files the board goes out in words.
 
 Running your own instance? Build the link from your own application on the **OAuth2**
 tab of the [Developer Portal](https://discord.com/developers/applications) — scopes
-`bot` and `applications.commands`, the six permissions above, which is the integer
-`2251799813762112`:
+`bot` and `applications.commands`, the seven permissions above, which is the integer
+`2251799813794880`:
 
 ```
-https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot+applications.commands&permissions=2251799813762112
+https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot+applications.commands&permissions=2251799813794880
 ```
 
 The bot has to be running somewhere before its slash commands do anything — see
@@ -117,11 +122,14 @@ The bot has to be running somewhere before its slash commands do anything — se
 
 ## 2. Run `/setup`
 
-Run **`/setup`** in the server. The first time, it opens one short form:
+Run **`/setup`** in the channel you want the scoreboard in. The first time, that alone
+puts the bot live there: the board, the sticky and the posts between boards all go to that
+channel, and results pasted in it count. It also opens one short form, with the channel
+already picked, for anything you'd rather change:
 
 - **Board channel** — where the daily scoreboard posts, and where people paste their
-  results. The sticky lives here too, unless you give it a channel of its own under
-  **Sticky**. The only field you have to fill in.
+  results: the channel you ran `/setup` in, unless you pick another. The sticky lives here
+  too, unless you give it a channel of its own under **Sticky**.
 - **More scores channels** — up to five more channels people post results in. Results
   there count and get reactions, and the welcome and streak replies to them land there
   too; nothing else posts there.
@@ -130,21 +138,24 @@ Run **`/setup`** in the server. The first time, it opens one short form:
   and reactions, each ticked on or off.
 - **Scoring** — which points scale the board uses.
 
-Submit it and the bot is live, and the reply is the panel below, where every other
-setting is one click away. Every channel is checked before it's saved: the bot has to be
-able to see, read and post in every one of them. When it can't, the reply names the permission to give its role
-there (a private channel needs the bot's role added to it). If a board channel stops
-letting the bot post later on, the bot says so once in the sticky's channel (when that's
-another channel), naming the permission it's missing, and again only if the channel
-breaks again after it's been fixed.
+Submit it and the reply is the panel below, where every other setting is one click away;
+close it and the defaults stand. Every channel is checked before it's saved, the one you
+run `/setup` in included: the bot has to be able to see and post in every one of them,
+read the ones results are posted in, and attach files where its pictures go. When it
+can't, the reply to the form names the permission to give its role there (a
+private channel needs the bot's role added to it). If a board channel stops letting the
+bot post later on, the bot says so once in the sticky's channel (when that's another
+channel), naming the permission it's missing, and again only if the channel breaks again
+after it's been fixed.
 
 ## 3. Tune it (optional)
 
-Once there's a board channel, `/setup` shows the whole configuration instead, a section
-at a time, each with an **Edit** button that opens that section's form already filled in
-with what the server has now. Submitting a form saves only what you changed and redraws
-the summary. A value that can't be saved (an unknown timezone, a channel the bot can't
-see) is named at the top, and the rest of the form saves anyway.
+Once there's a board channel, `/setup` shows the whole configuration instead, whichever
+channel you run it in: a section at a time, each with an **Edit** button that opens that
+section's form already filled in with what the server has now. Submitting a form saves
+only what you changed and redraws the summary. A value that can't be saved (an unknown
+timezone, a channel the bot can't see) is named at the top, and the rest of the form saves
+anyway.
 
 Discord fits at most five fields in a form, so the settings come in sections rather than
 one long form. Defaults in parentheses.
@@ -186,13 +197,13 @@ one long form. Defaults in parentheses.
   plays outside the day's rotation below the scored games for zero points, or leaves them
   off — either way they're archived, keep streaks alive, and still count toward rotating
   in. **Days of boards kept pinned** (`30`, up to 250) shares the channel's pin limit with
-  everything else pinned there. **DNF lines** (on) fills each scored game out to the
-  day's full turnout: whoever skipped it is listed
-  below everyone who played as a 💩 DNF, which is where the default points scale already
-  ranked them. Presentation only — the same scale pays the same points either way — and
-  it does nothing under `per game` or `off` scoring, which never rank a player who didn't
-  turn up. The posted board only: mid-day the Scores button never calls anyone a no-show,
-  because they may simply not have got to it yet.
+  everything else pinned there.
+- **Live scores & leaderboard** — a channel for each of two pictures, both off until you
+  pick one. Each is a single message the bot updates in place, so it notifies nobody.
+  **Live scores channel** shows the day's board as results come in, and the last board
+  until the first of them. **Leaderboard channel** shows the last 30 days and all time, and
+  moves on when the day's board posts. Clear a channel and its picture is taken down. Give
+  them channels of their own that only the bot can post in, so the picture stays in view.
 - **Rotation** — scores only a rotating subset of games each day (on by default).
   **Games scored each day** (`5`) is a hard cap, games always in the rotation (under
   Games) included: when more games qualify than fit, the most-played keep the seats. In the `swap` draw (the default) a seat is earned by play,
@@ -227,10 +238,11 @@ one long form. Defaults in parentheses.
   every scores channel, so none of them runs while the sticky is off — and switching the
   sticky off deletes the one in its channel.
 - **Commentary** — which kinds of message post between the boards, in the sticky's
-  channel (a reply to a result goes in the result's own channel), and when: **Midday
-  standings at** (`13:00`; a day nobody has scored by then gets none), **Last call** (`3`
-  hours before the day closes, `0` for none) and **Nudge after** (`2` hours after a
-  player's last result). The nudge ships off.
+  channel (a reply to a result goes in the result's own channel), and when: **Top scores
+  at** (`13:00`; a day with nothing in by then gets none), a picture of the best result so
+  far in each of the games **Top scores shows** (the day's scoring games, or every game),
+  **Last call** (`3` hours before the day closes, `0` for none) and **Nudge after** (`2`
+  hours after a player's last result). The nudge ships off.
 
 ## Suggesting a game
 
@@ -251,8 +263,10 @@ configured a dev channel, the command still answers, saying it has nowhere to se
 
 **Always on, nothing to configure.** The official
 [Wordle Discord bot](https://support.nytimes.com/s/article/wordle-discord-bot) posts
-results as images rather than text, and this bot reads them — matching each grid to a
-player by their avatar.
+results as images rather than text, and this bot reads them — matching each image to its
+day by the puzzle number on it, and each grid to a player by their avatar. In an image of
+several players, a grid it can't match for certain is left out rather than given to the
+wrong one; pasting the share text always counts.
 
 ---
 
@@ -266,8 +280,8 @@ and `/setup`.
 
 | Function | Module | Trigger | Role |
 |---|---|---|---|
-| `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Posts + pins yesterday's scoreboard, folds streaks |
-| `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Keeps the "Now Playing" sticky at the channel bottom |
+| `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Posts + pins yesterday's scoreboard, folds streaks, updates the leaderboard |
+| `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Keeps the "Now Playing" sticky at the channel bottom and the live scores up to date |
 | `daily-game-play` | `src/interaction_lambda.py` | Public Function URL | Slash commands and buttons |
 
 Plus one DynamoDB table (`daily-game-tracker`, provisioned 5/5), an IAM role and policy
@@ -290,10 +304,11 @@ when its own `post_hour` does.
 In the [Developer Portal](https://discord.com/developers/applications):
 
 - **Bot** page — reset and copy the token. Turn on **Public Bot** if anyone other than
-  you should be able to add the bot to a server. Enable **Server Members Intent** if you
-  want [Wordle image results](#wordle-image-results): it is used to read server-specific
-  avatars when matching grids to players, and is only ever exercised in servers that have
-  opted in — without it those matches fall back to global avatars.
+  you should be able to add the bot to a server. Enable **Server Members Intent**: the
+  pictures use it for everyone's nickname and avatar in the server, and
+  [Wordle image results](#wordle-image-results) to match a grid to someone who hasn't
+  posted that day. Without it the bot goes by account names and avatars, and only by
+  whoever has posted.
 - **General Information** page — copy the Application ID and Public Key.
 
 Then write a `.env` in the repo root:
@@ -346,13 +361,14 @@ anything to work. The workflows in `.github/workflows/` own that:
 | `deploy-interaction.yml` | `daily-game-play` |
 
 They need `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the repository's
-`production` environment. Each runs on pushes touching its own modules and can be run
-by hand (`workflow_dispatch`) — which is how a freshly created function gets filled.
+`production` environment. Each runs on pushes touching a module its function uses and can
+be run by hand (`workflow_dispatch`) — which is how a freshly created function gets filled.
 
-Dependencies are bundled, never inherited: every workflow installs `requests`, `Pillow`
-and `python-dateutil` into the zip (plus `PyNaCl` for the interaction lambda) in a
-Lambda-matched SAM container, and asserts they are present at the archive root before
-uploading, so a missing dependency fails the build instead of the next cold start.
+Dependencies are bundled, never inherited: every workflow installs `requests`, `Pillow`,
+`python-dateutil`, `resvg-py` and `fonttools` into the zip (plus `PyNaCl` for the
+interaction lambda) in a Lambda-matched SAM container, then imports the handler and draws a
+page from the finished zip before uploading, so a missing dependency fails the build
+instead of the next cold start.
 
 ## 4. Wire up Discord
 
@@ -373,6 +389,7 @@ uploading, so a missing dependency fails the build instead of the next cold star
 
 ```bash
 dotenv run -- python3 src/lambda_function.py       # test-mode scoreboard
+dotenv run -- python3 src/lambda_function.py tests/events/daily/leaderboard_test.json
 dotenv run -- python3 src/interaction_lambda.py    # replay an interaction fixture
 dotenv run -- python3 tools/infra_setup.py --plan  # should report no drift
 ```
@@ -457,15 +474,15 @@ to post or send.
 # Repository layout
 
 ```
-src/      the seven modules that ship to Lambda
+src/      the modules that ship to Lambda, and the fonts their pictures are drawn with
 tools/    local-only CLIs (never deployed)
 tests/    event fixtures for local runs
 docs/     SPEC.md, the design doc
 img/      README assets
 ```
 
-`src/` is packaged **flat** into each deploy zip (`zip -j`), because the handlers are
-configured as `<module>.lambda_handler` and so the modules must sit at the archive root.
+The contents of `src/` go at the root of each deploy zip, because the handlers are
+configured as `<module>.lambda_handler` and so the modules must sit there.
 `tools/` scripts put `src/` on `sys.path` at startup, so they run against exactly the
 code that deploys.
 

@@ -2,6 +2,7 @@
   "type": 2,
   "guild_id": "${TEST_GUILD_ID}",
   "channel_id": "${TEST_CHANNEL_ID}",
+  "channel": {"id": "${TEST_CHANNEL_ID}", "type": 0},
   "member": {
     "permissions": "32",
     "user": {"id": "1"}

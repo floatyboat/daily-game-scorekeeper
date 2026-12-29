@@ -4,18 +4,27 @@
 #
 # The deploy workflows install a per-function subset directly into the Lambda zip,
 # so this file is the local/dev superset rather than a deploy input. If you add a
-# dependency here, update the matching workflow by hand:
+# dependency here, update the matching workflows by hand:
 #
-#     daily-game-score   deploy.yml              requests Pillow python-dateutil
-#     daily-game-sticky  deploy-sticky.yml       requests Pillow python-dateutil
-#     daily-game-play    deploy-interaction.yml  PyNaCl requests Pillow python-dateutil
+#     daily-game-score   deploy.yml              everything under "ships to Lambda"
+#     daily-game-sticky  deploy-sticky.yml       but boto3, which the runtime has,
+#     daily-game-play    deploy-interaction.yml  and PyNaCl, which only this one needs
 #
-# Each workflow asserts these landed at the zip root before it uploads, so a
-# missing dependency fails the build instead of the next cold start.
+# Each workflow imports its handler and draws a page from the finished zip before
+# it uploads, so a missing dependency fails the build instead of the next cold
+# start.
 
 # --- imported by src/ (ships to Lambda) ---
 
-# scoreboard.py, game_parser.py - avatar and result-grid image rendering
+# draw.py - every picture: SVG to PNG. Held to 0.6 because draw.py lays its text
+# out by resvg's own rules; look the pictures over before moving it.
+resvg-py~=0.6.0
+
+# draw.py - how wide a text is, and which characters its fonts have
+fonttools
+
+# game_parser.py, people.py - reading the Wordle app's images, and whose avatar is
+# over which grid
 Pillow
 
 # scoreboard.py, game_parser.py - Discord REST calls

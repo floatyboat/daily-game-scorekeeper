@@ -15,7 +15,7 @@ written. Run from the repository root:
 The replay uses the guild's live config with commentary switched on and every
 kind enabled, so it shows the whole menu; pass --overrides '{"nudge": false}'
 to see it with some kinds off, --nudge-after 3 to try another gap, or
---midday-hour 15 to move the midday board.
+--midday-hour 15 to move the top scores. A picture is told by its description.
 """
 import argparse
 import json
@@ -38,10 +38,12 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import commentary                                                    # noqa: E402
 import store                                                         # noqa: E402
 from backfill import fetch_scores_history                            # noqa: E402
-from game_parser import (build_games, make_timestamp_checker,        # noqa: E402
-                         match_message, scoring_players, board_heading)
-from scoreboard import (make_session, parse_results, build_avatar_pool,   # noqa: E402
-                        build_name_map, FLAG_IS_COMPONENTS_V2)
+from game_parser import (build_games, compute_puzzle_numbers,        # noqa: E402
+                         make_timestamp_checker, match_message, scoring_players,
+                         board_heading, BOARD_TITLE)
+from people import Roster, build_avatar_pool                         # noqa: E402
+from scoreboard import make_session, parse_results, FLAG_IS_COMPONENTS_V2   # noqa: E402
+from server_day import ServerDay                                     # noqa: E402
 
 BOT_ID = str(os.getenv('DISCORD_BOT_ID') or '0')
 UTC = timezone.utc
@@ -113,17 +115,17 @@ def bot_message(now, channel_id, content='', components=None, board=False):
     return msg
 
 
-def describe(entries, games_by_key, names):
+def describe(entries, games_by_key, name):
     parts = []
-    for key, score, _, uid in entries:
-        g = games_by_key.get(key)
-        who = f"{names.get(uid, uid)}: " if uid else ''
-        parts.append(f"{who}{g.emoji if g else ''} {g.title if g else key} {score}")
+    for entry in entries:
+        g = games_by_key[entry.game]
+        who = f'{name(entry.uid)}: ' if entry.uid else ''
+        parts.append(f'{who}{g.emoji} {g.title} {entry.score}')
     return ' · '.join(parts)
 
 
-def pretty(text, names):
-    return re.sub(r'<@(\d+)>', lambda m: '@' + names.get(m.group(1), m.group(1)), text)
+def pretty(text, name):
+    return re.sub(r'<@(\d+)>', lambda m: '@' + name(m.group(1)), text)
 
 
 def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_hour):
@@ -157,13 +159,16 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
 
     stream = sorted((m for m in history if start - timedelta(hours=6) <= ts(m) < close), key=ts)
     counted = store.counted_games(cfg)
+    games = build_games(compute_puzzle_numbers(today), counted)
+    by_key = {g.key: g for g in games}
     checker = make_timestamp_checker(today, tz, cfg['hours_after_midnight'],
                                      cfg['time_window_hours'])
-    pool = build_avatar_pool(session, stream, checker, cfg['guild_id'])
-    names = build_name_map(stream)
+    pool = build_avatar_pool(session, stream, cfg['guild_id'])
+    roster = Roster(session, cfg['guild_id'], stream)
+    name = roster.name
 
     print(f"\nReplaying {day} for guild {cfg['guild_id']} ({cfg['timezone']}): day "
-          f"{start:%H:%M} to {close:%H:%M}, board at {post_at:%H:%M}, midday "
+          f"{start:%H:%M} to {close:%H:%M}, board at {post_at:%H:%M}, top scores "
           f"{sim_cfg['commentary_midday_hour']:02d}:00, last call "
           f"{sim_cfg['commentary_last_call_hours']}h before close, nudge after "
           f"{sim_cfg['commentary_nudge_after_hours']}h, scoring {sim_cfg['scoring']}")
@@ -181,30 +186,26 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
     minute = start
 
     def log(when, tag, text):
-        print(f"{when:%H:%M}  {tag:<8} {pretty(text, names)}")
+        print(f"{when:%H:%M}  {tag:<8} {pretty(text, name)}")
 
     while minute < close:
         while idx < len(stream) and ts(stream[idx]) <= minute:
             msg = stream[idx]
             idx += 1
             visible.insert(0, msg)
-            pn_probe = parse_results([], today, tz, cfg['hours_after_midnight'],
-                                     cfg['time_window_hours'], keys=counted)[1]
-            games_now = build_games(pn_probe, counted)
-            entries = match_message(msg, games_now, checker, avatar_hashes=pool)
+            entries = match_message(msg, games, checker, avatar_hashes=pool)
             author = msg['author']['id']
             if ts(msg) < start:
                 continue    # carried for the parse (late shares), not part of the day's story
             if entries:
                 log(ts(msg).astimezone(tz), 'result',
-                    f"{names.get(author, author)}: "
-                    f"{describe(entries, {g.key: g for g in games_now}, names)}")
+                    f'{name(author)}: {describe(entries, by_key, name)}')
             elif author != BOT_ID:
                 log(ts(msg).astimezone(tz), 'chat',
-                    f"{names.get(author, author)}: {(msg.get('content') or '')[:50]!r}")
+                    f"{name(author)}: {(msg.get('content') or '')[:50]!r}")
         if not board_posted and minute >= post_at:
             visible.insert(0, bot_message(minute, cfg[store.BOARD_CHANNEL],
-                                          board_heading('Daily Game Scoreboard'), board=True))
+                                          board_heading(BOARD_TITLE), board=True))
             board_posted = True
             log(minute, 'BOARD', "yesterday's scoreboard posts (the bot spoke last from here)")
 
@@ -212,15 +213,14 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
                    'last_posted_day': prev_day if board_posted else store.prev_day_str(prev_day)}
         for cadence in ([commentary.HOURLY, commentary.STICKY] if minute.minute == 0
                         else [commentary.STICKY]):
-            matched = []
-            results, pn = parse_results(
-                visible, today, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-                keys=counted, avatar_hashes=pool, posts=matched)
-            games = build_games(pn, counted)
-            streaks = streak_bundle(aggs, day, results, games, cfg['minimum_players'],
-                                    players_30d)
-            tick = commentary.make_tick(cfg_now, minute, visible, results, pn, matched, streaks,
-                                        aggs, lambda u: per_player.get(u, {}), state, BOT_ID)
+            parse = parse_results(visible, today, tz, cfg['hours_after_midnight'],
+                                  cfg['time_window_hours'], keys=counted, avatar_hashes=pool)
+            so_far = ServerDay(cfg_now, today, visible, parse, roster,
+                               lambda uid: per_player.get(uid, {}))
+            # As they stood that day, where it would read the table's: today's.
+            so_far.streaks = streak_bundle(aggs, day, so_far.results, so_far.games,
+                                           cfg['minimum_players'], players_30d)
+            tick = commentary.make_tick(so_far, minute, aggs, state, BOT_ID)
             post = commentary.evaluate(tick, cadence)
             if post:
                 state = {'announced': sorted(set(state['announced']) | set(post.event_ids))}
@@ -234,18 +234,20 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
             if post:
                 posts.append((minute, cadence, post))
                 if post.board:
-                    log(minute, cadence.upper(), f"{post.kind}: board, {loudness(post, names)}")
+                    log(minute, cadence.upper(), f"{post.kind}: board, {loudness(post, name)}")
+                    if post.picture:
+                        print(f"                  [{post.picture.file}: {post.picture.alt}]")
                     for comp in post.components:
                         for child in [comp] + list(comp.get('components') or []):
                             if child.get('type') == 10:
                                 for line in child['content'].split('\n'):
-                                    print(f"                  {pretty(line, names)}")
+                                    print(f"                  {pretty(line, name)}")
                     visible.insert(0, bot_message(minute, post.channel, '', post.components))
                 else:
-                    log(minute, cadence.upper(), f"{post.kind} ({loudness(post, names)})"
-                                                 f"{replying(post, visible, names, tz)}")
+                    log(minute, cadence.upper(), f"{post.kind} ({loudness(post, name)})"
+                                                 f"{replying(post, visible, name, tz)}")
                     for line in post.content.split('\n'):
-                        print(f"                  {pretty(line, names)}")
+                        print(f"                  {pretty(line, name)}")
                     buttons = [b['label'] for row in post.components
                                for b in row.get('components', [])]
                     if buttons:
@@ -268,22 +270,22 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
           f"{len(posts) - pinged - notifying} landed silent.")
 
 
-def loudness(post, names):
+def loudness(post, name):
     """How the post would land, read off the post itself rather than guessed
     from its mentions: 'silent', 'notify', or who it pings."""
     if post.notify == commentary.PING and post.mentions:
-        return f"pings {', '.join(names.get(u, u) for u in post.mentions)}"
+        return f"pings {', '.join(map(name, post.mentions))}"
     return post.notify
 
 
-def replying(post, visible, names, tz):
+def replying(post, visible, name, tz):
     """', replying to <who>'s <HH:MM> result' for a post that answers one."""
     msg = next((m for m in visible if m['id'] == post.reply_to), None)
     if msg is None:
         return ''
     uid = (((msg.get('interaction_metadata') or {}).get('user') or {}).get('id')
            or msg['author']['id'])
-    return f", replying to {names.get(uid, uid)}'s {ts(msg).astimezone(tz):%H:%M} result"
+    return f", replying to {name(uid)}'s {ts(msg).astimezone(tz):%H:%M} result"
 
 
 def busiest_day(archive):
@@ -297,7 +299,7 @@ def main():
     ap.add_argument('--days', type=int, default=60, help='archive window to pick from')
     ap.add_argument('--overrides', default='{}', help='JSON commentary_overrides to apply')
     ap.add_argument('--nudge-after', type=int, default=0, help='override the nudge gap (hours)')
-    ap.add_argument('--midday-hour', type=int, help='override the midday board hour (0-23)')
+    ap.add_argument('--midday-hour', type=int, help='override the top scores hour (0-23)')
     args = ap.parse_args()
 
     configs = [c for c in store.all_configs() if c[store.BOARD_CHANNEL]]

@@ -4,7 +4,8 @@ from collections import Counter, defaultdict
 
 from charts import nice_step
 from labels import by_clock, overall
-from server_year import SPECS, as_date, higher_is_better, number, record, show, show_average
+from history import SPECS, as_date, number, show, show_average
+from server_year import higher_is_better, margin, one_game_short, record, runners_up
 
 TOP_RIVALS = 5
 ROLLING_PLAYS = 10
@@ -290,7 +291,7 @@ class Profile:
         twin = max(ties, key=lambda u: ties[u].total(), default=None)
         if twin and ties[twin]:
             out['twin'] = (twin, ties[twin].total(), ties[twin].most_common(1)[0][0])
-        thieves = Counter(u for x in self.p.days if self.uid in x.runners_up for u in x.crowned)
+        thieves = Counter(u for x in self.p.days if self.uid in runners_up(x) for u in x.crowned)
         if thieves:
             out['thief'] = thieves.most_common(1)[0]
         buddies = Counter(u for x in self.p.days for u in x.players if u != self.uid)
@@ -344,11 +345,11 @@ class Profile:
                 gap = abs(number(r) - number(other)) / (r.total or 600)
                 finishes[r.place].append((gap, r.day, r, other))
         nearest = {k: min(v, key=lambda f: f[:2])[2:] if v else None for k, v in finishes.items()}
-        left_out = Counter(g for g in (x.one_game_short(self.uid) for x in days) if g)
+        left_out = Counter(g for g in (one_game_short(x, self.uid) for x in days) if g)
         return {
-            'won_by_one': tally([x for x in days if x.crowned == [self.uid] and x.runners_up
-                                 and x.margin(x.runners_up[0]) == 1], lambda x: x.runners_up),
-            'lost_by_one': tally([x for x in days if x.crowned and x.margin(self.uid) == 1],
+            'won_by_one': tally([x for x in days if x.crowned == [self.uid] and runners_up(x)
+                                 and margin(x, runners_up(x)[0]) == 1], runners_up),
+            'lost_by_one': tally([x for x in days if x.crowned and margin(x, self.uid) == 1],
                                  lambda x: x.crowned),
             'shared': tally([x for x in days if self.uid in x.crowned and len(x.crowned) > 1],
                             lambda x: x.crowned),

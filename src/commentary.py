@@ -15,7 +15,7 @@ menu, persistence.
 
 Cadences:
   HOURLY  the daily lambda's tick (lambda_function.commentary_tick): the
-          scheduled kinds -- nudge, last call, midday board -- and the tie
+          scheduled kinds -- nudge, last call, top scores -- and the tie
           line, which is a nudge in spirit ("beat this and 1st is yours") and
           so waits for the hour rather than answering the result that made it.
   STICKY  the sticky pass, every minute (sticky_lambda.run_guild): the kinds
@@ -30,9 +30,9 @@ Kinds:
   BODY    the message itself (the nudge). At most one body (or board) per
           tick: the first in registry order wins, the rest wait for a quieter
           hour.
-  BOARD   a Components V2 board as the body (the last call, the midday
-          standings). Any flavor lines of the same tick go beneath it as one
-          more text display.
+  BOARD   a Components V2 board or a picture as the body (the last call,
+          the top scores). Any flavor lines of the same tick go beneath it as
+          one more text display.
   FLAVOR  one-liners (first result, lead change, clean sweep, streak
           milestones, ties). They ride under whatever body posts, or post on
           their own when no body is due.
@@ -54,7 +54,7 @@ an event that does not fit waits for a later pass (compose).
 How loud (Trigger.notify), quietest first: SILENT carries Discord's
 suppress-notifications flag, so it lands without a push for anyone; NOTIFY
 drops the flag but mentions nobody, so it notifies on each member's own channel
-setting (the midday board and the tie line, which are once-a-day-ish and worth
+setting (the top scores and the tie line, which are once-a-day-ish and worth
 noticing); PING also puts the people the render names into allowed_mentions
 (the last call, the nudge and the welcome). A composed post takes the LOUDEST
 of the kinds that fired into it (see loudest), since one message carries one
@@ -64,13 +64,14 @@ it never goes out silent.
 Two rules gate every kind, whatever its cadence (see blocked): nothing posts
 before the day's board has (the morning board opens the conversation), and a
 quiet rule over the bot's own messages since anyone else last spoke in the
-channel the post would go to -- the sticky aside. How much of that holds a kind back is its `waits`: ANY (the
-default) waits while there is any of it, so the bot never stacks two messages
-in a row; OWN (the nudge) waits only while one of them is its own kind, so no
-other post holds a nudge back but two nudges never stack; NEVER (the midday
-board, the last call, the streak milestones) waits on nothing -- a scheduled
-post is not the bot talking twice, and a one-liner an hour earlier must not
-push it back (or, for the midday board, which has only its hour, cancel it).
+channel the post would go to -- the sticky aside. How much of that holds a kind
+back is its `waits`: ANY (the default) waits while there is any of it, so the
+bot never stacks two messages in a row; OWN (the nudge) waits only while one of
+them is its own kind, so no other post holds a nudge back but two nudges never
+stack; NEVER (the top scores, the last call, the streak milestones) waits on
+nothing -- a scheduled post is not the bot talking twice, and a one-liner an
+hour earlier must not push it back (or, for the top scores, which have only
+their hour, cancel them).
 The last call needs that twice over: a day nobody has played puts every server
 streak on the line, and that is exactly the day no one clears the morning board
 out of `unanswered`, so ANY would hold it back on the day it has the most to
@@ -87,7 +88,9 @@ call from re-reading every player's streaks on the ticks after it fired.
 
 Pure: no Discord, no DynamoDB. The two passes gather the inputs, make_tick
 assembles them, evaluate() decides, scoreboard.send_commentary posts and
-store.record_commentary persists the post's event ids.
+store.record_commentary persists the post's event ids. What only some posts
+need, a player's own streaks and everybody's name and face, the caller hands
+over as lookups (ServerDay.player_aggs, ServerDay.roster).
 """
 
 import hashlib
@@ -99,14 +102,15 @@ from functools import cached_property
 from dateutil import parser as dateutil_parser
 
 from game_parser import (
-    build_games, format_scoreboard_components, format_travle_score, game_link_button,
-    game_sort_key, is_poop, over_budget, rotation_points_base, score_sort_key,
-    scoring_players, shown_streak, total_points, HEADER_COLOR, HIGHER_IS_BETTER,
-    SCORES_COLOR, SCORING_OFF, SCORING_PLACEMENT,
+    format_travle_score, game_link_button, game_sort_key, is_poop, over_budget,
+    rotation_points_base, score_sort_key, scoring_players, shown_streak,
+    total_points, HEADER_COLOR, HIGHER_IS_BETTER, SCORES_COLOR, SCORING_OFF,
+    SCORING_PLACEMENT,
 )
+from pictures import top_scores_picture
 from scoreboard import (
-    LAST_CALL_HEADING, LOUDNESS, MAX_ACTION_ROWS, MAX_BUTTONS_PER_ROW, MIDDAY_TITLE,
-    NOTIFY, PING, SILENT, build_name_map, is_sticky_message, reference_date,
+    LOUDNESS, MAX_ACTION_ROWS, MAX_BUTTONS_PER_ROW, NOTIFY, PING, SILENT,
+    is_sticky_message,
 )
 import store
 
@@ -128,6 +132,7 @@ NUDGE_CUTOFF = timedelta(hours=1)
 # shown_streak floor (MINIMUM_STREAK) the board, the buttons and the sticky
 # spend, so the ping never names a number no surface would print. The message
 # names at most this many people (and reads at most this many partitions).
+LAST_CALL_HEADING = '### ⏰ Last call!'
 LAST_CALL_MAX_NAMES = 10
 LAST_CALL_MAX_PLAYERS = 40
 
@@ -161,15 +166,13 @@ class Tick:
     day: str
     start: object        # aware datetime: when the scoring day opened
     close: object        # aware datetime: when results stop counting
-    results: dict        # {game_key: {uid: score}} today so far
-    posts: list          # (msg, game_key, uid, score) per result matched, oldest first
+    so_far: object       # what the pass read of it (server_day.ServerDay)
+    posts: list          # a scoreboard.Posted per result matched, oldest first
     games: list          # built Game list, counted games only
-    puzzle_numbers: dict
     rotation: object     # today's key list, or None when unrestricted
     streaks: object      # gather_streaks bundle, or None
     known_players: set   # every uid with a finalized result in this guild, ever
     player_aggs: object  # callable(uid) -> {SK: item}, memoized by the caller
-    names: dict          # {uid: display name}, the board's mention fallback
     state: dict          # {'announced': [event ids that have gone out today]}
     board_posted: bool   # the board covering yesterday has gone out (or there is none)
     channel: str         # the commentary's own channel (the sticky's): where a post goes unless it replies
@@ -179,13 +182,18 @@ class Tick:
     def hour(self):
         return self.now.hour
 
+    @property
+    def results(self):
+        """{game_key: {uid: score}} today so far."""
+        return self.so_far.results
+
     @cached_property
     def last_post(self):
         """{uid: aware datetime of their latest result}. Discord's timestamps
         share one format, so the newest is simply the greatest string."""
         latest = {}
-        for msg, _, uid, _ in self.posts:
-            latest[uid] = max(latest.get(uid, ''), msg['timestamp'])
+        for post in self.posts:
+            latest[post.uid] = max(latest.get(post.uid, ''), post.msg['timestamp'])
         return {uid: dateutil_parser.isoparse(ts).astimezone(self.now.tzinfo)
                 for uid, ts in latest.items()}
 
@@ -194,8 +202,8 @@ class Tick:
         """{uid: the message holding their first result today}, in the order
         they first posted."""
         first = {}
-        for msg, _, uid, _ in self.posts:
-            first.setdefault(uid, msg)
+        for post in self.posts:
+            first.setdefault(post.uid, post.msg)
         return first
 
     @cached_property
@@ -251,35 +259,25 @@ def unanswered_posts(messages, bot_id):
     return run
 
 
-def make_tick(cfg, now, messages, results, puzzle_numbers, posts, streaks, aggs,
-              player_aggs, state, bot_id):
-    """Assemble a Tick from what a pass has already fetched and parsed. Pure:
-    the day arithmetic, the roster off the aggregate partition, and the two
-    gate flags, so both passes build exactly the same view of the day.
-    messages are every scores channel's, merged, and posts arrive newest first,
-    as parse_results fills them. The quiet rule is kept per channel, since a
-    post is held back only by the bot's own talking where it would land."""
-    tz = now.tzinfo
-    today = reference_date(now, tz, cfg['hours_after_midnight'])
-    day = store.day_str(today)
-    start = today.replace(hour=cfg['hours_after_midnight'], tzinfo=tz)
+def make_tick(so_far, now, aggs, state, bot_id):
+    """Assemble a Tick from what a pass has read of today (its ServerDay). Pure:
+    the day arithmetic, the known players off the aggregate partition, and the
+    two gate flags, so both passes build exactly the same view of the day. The
+    quiet rule is kept per channel, since a post is held back only by the bot's
+    own talking where it would land."""
+    cfg, today, day = so_far.cfg, so_far.date, so_far.day
+    start = today.replace(hour=cfg['hours_after_midnight'], tzinfo=now.tzinfo)
     close = start + timedelta(hours=cfg['time_window_hours'])
-    known = {str(uid) for sk, item in (aggs or {}).items()
-             if sk.startswith(store.GAME_AGG_PREFIX)
-             for uid in (item.get('players') or ())}
     board_posted = (not cfg['daily_enabled']
                     or (cfg['last_posted_day'] or '') >= store.prev_day_str(day))
     by_channel = {}
-    for msg in messages:
+    for msg in so_far.messages:
         by_channel.setdefault(msg.get('channel_id'), []).append(msg)
     return Tick(
         cfg=cfg, now=now, today=today, day=day, start=start, close=close,
-        results=results, posts=list(reversed(posts or ())),
-        games=build_games(puzzle_numbers, store.counted_games(cfg)),
-        puzzle_numbers=puzzle_numbers,
-        rotation=store.current_rotation(cfg, day), streaks=streaks,
-        known_players=known, player_aggs=player_aggs or (lambda uid: {}),
-        names=build_name_map(messages), state=state or {},
+        so_far=so_far, posts=list(reversed(so_far.parse.posts)), games=so_far.games,
+        rotation=so_far.rotation, streaks=so_far.streaks,
+        known_players=store.known_players(aggs), player_aggs=so_far.player_aggs, state=state,
         board_posted=board_posted, channel=store.sticky_channel(cfg),
         unanswered={cid: unanswered_posts(msgs, bot_id) for cid, msgs in by_channel.items()})
 
@@ -291,7 +289,8 @@ class Rendered:
     lines: list = field(default_factory=list)       # FLAVOR one-liners
     buttons: list = field(default_factory=list)     # BODY link buttons
     mentions: list = field(default_factory=list)    # who a PING kind notifies
-    components: list = None                         # BOARD components
+    components: list = field(default_factory=list)  # BOARD components
+    picture: object = None                          # BOARD picture (scoreboard.Picture), over them
 
 
 @dataclass
@@ -302,6 +301,7 @@ class Post:
     components: list = field(default_factory=list)
     mentions: list = field(default_factory=list)    # only these get notified
     event_ids: list = field(default_factory=list)   # marked announced once sent
+    picture: object = None                          # a board's, over its components
     board: bool = False
     notify: str = SILENT                            # SILENT, NOTIFY or PING
     reply_to: str = None                            # the message it answers, if any
@@ -627,9 +627,8 @@ def detect_last_call(tick):
 
 def render_last_call(events, tick):
     """The last call as a board in two blocks, like the daily one: the fixed
-    heading with the day streak, then the game streaks, those with no player
-    tied to them first and then the games players are named in, each longest
-    first. No countdown: when it posts is the guild's
+    heading with the day streak, then the game streaks in the app-wide order
+    (game_sort_key). No countdown: when it posts is the guild's
     commentary_last_call_hours, so the post only says what is at stake.
 
     One line per streak. The fire after a game's name is the server's streak,
@@ -658,8 +657,7 @@ def render_last_call(events, tick):
         return f'{tag}: {who}' if who else tag
 
     def order(key):
-        longest = max([fires.get(key, 0)] + [n for _, n in named.get(key, ())])
-        return key in named, -longest, tick.by_key[key].title.lower()
+        return game_sort_key(tick.by_key[key], tick.results, tick.streaks)
 
     def block(color, lines):
         return {'type': 17, 'accent_color': color,
@@ -688,77 +686,31 @@ def sample_last_call(tick):
     return [{'id': 'last_call', 'server': server, 'players': players}]
 
 
-# --- Midday: the standings so far, as a board -------------------------------------
+# --- Midday: the top scores so far, as a picture -----------------------------------
 
 def before_midday(tick):
-    """Is the midday standings hour still to come? The line between an early
-    lead and a plain one (detect_lead)."""
+    """Is the top scores' hour still to come? The line between an early lead
+    and a plain one (detect_lead)."""
     return tick.hour < tick.cfg['commentary_midday_hour']
 
 
 def detect_midday(tick):
-    """The standings so far, on the midday hour's own pass or not at all: a
-    pass that cannot post them (nobody on the standings yet, the morning
-    board still to come, a tick that failed) costs the day its midday board
-    rather than handing it to a later hour. Handed on, a slow day's board
-    went out whenever somebody first scored, as late as the evening."""
-    if tick.hour != tick.cfg['commentary_midday_hour']:
-        return []
-    # Standings, so somebody has to be standing: this is exactly what
-    # format_points_summary prints, so the kind stays quiet on the days the
-    # board it would post is empty -- scoring off, or a day whose only results
-    # so far are poops.
-    if not any(p > 0 for p in tick.totals.values()):
-        return []
-    return [{'id': 'midday'}]
+    """The best result in each game so far, on the midday hour's own pass or
+    not at all: a pass that cannot post them (nothing in yet, the morning
+    board still to come, a tick that failed) costs the day its top scores
+    rather than handing them to a later hour. Handed on, a slow day's went out
+    whenever somebody first scored, as late as the evening."""
+    return sample_midday(tick) if tick.hour == tick.cfg['commentary_midday_hour'] else []
 
 
 def render_midday(events, tick):
-    cfg = tick.cfg
-    # The standings alone (standings_only), not a second full board: who is
-    # ahead is the whole message, and the per-game breakdown is one tap away on
-    # the sticky's Scores button, which renders the morning board's layout
-    # live. Points still come from the rotation alone, as on the morning board.
-    components = format_scoreboard_components(
-        tick.results, tick.today, tick.puzzle_numbers, title=MIDDAY_TITLE,
-        minimum_players=cfg['minimum_players'], streaks=tick.streaks,
-        counted=store.counted_games(cfg), rotation=tick.rotation,
-        names=tick.names, scoring=cfg['scoring'], standings_only=True, live=True)
-    hint = midday_hint(tick)
-    if hint:
-        with_hint = components + [{'type': 10, 'content': hint}]
-        if not over_budget(with_hint):
-            components = with_hint
-    return Rendered(components=components)
-
-
-def midday_hint(tick):
-    """The line under the midday standings pointing at the full breakdown, or
-    '' when there is nothing to point at.
-
-    Counts what the Scores button would actually show this guild -- the
-    morning board's layout, so the rotation plus whatever rotation_off_mode
-    lets through -- rather than everything parsed, so the numbers match the
-    view the line is sending people to. No sticky means no button, and the
-    pointer is dropped rather than made up: there is no other live scores view.
-    """
-    cfg = tick.cfg
-    if not cfg['sticky_enabled']:
-        return ''
-    rot = set(tick.rotation) if tick.rotation else None
-    shown = [g for g in tick.games
-             if len(tick.results.get(g.key) or {}) >= cfg['minimum_players']
-             and (rot is None or g.key in rot or cfg['rotation_off_mode'] == 'shown')]
-    if not shown:
-        return ''
-    n = sum(len(tick.results[g.key]) for g in shown)
-    return (f"-# {n} result{'' if n == 1 else 's'} in {len(shown)} game"
-            f"{'' if len(shown) == 1 else 's'} so far: tap Scores on the sticky "
-            "to see them all.")
+    return Rendered(picture=events[0]['picture'])
 
 
 def sample_midday(tick):
-    return [{'id': 'midday'}]
+    picture = top_scores_picture(tick.so_far.board(players_streaks=False), tick.so_far.roster,
+                                 counted_only=tick.cfg['commentary_top_scores'] == 'scored')
+    return [{'id': 'midday', 'picture': picture}] if picture else []
 
 
 def answering(msg):
@@ -859,9 +811,9 @@ def detect_lead(tick):
 
 def render_lead(events, tick):
     """The day's first line says who is in front, since nothing has changed
-    hands yet: an early lead before the midday standings, a plain one after
-    them, because the games check can hold the first lead back until late in
-    the day. Every later line names someone new (detect_lead skips the last
+    hands yet: an early lead before the hour of the top scores, a plain one
+    after it, because the games check can hold the first lead back until late
+    in the day. Every later line names someone new (detect_lead skips the last
     leader announced), so it says they took it."""
     lines = []
     for e in events:
@@ -1002,10 +954,10 @@ def detect_streak(tick):
     if not folded_through_yesterday(tick):
         return []
     holders = {}                            # message id: whose results it holds
-    for msg, _, uid, _ in tick.posts:
-        holders.setdefault(msg['id'], set()).add(uid)
+    for post in tick.posts:
+        holders.setdefault(post.msg['id'], set()).add(post.uid)
     events, seen = [], set()
-    for msg, key, uid, _ in tick.posts:     # oldest first
+    for msg, key, uid, *_ in tick.posts:    # oldest first
         if uid not in tick.scorers.get(key, ()):
             continue
         aggs = tick.player_aggs(uid) or {}
@@ -1128,15 +1080,15 @@ def sample_tie(tick):
 # add a message kind, add an entry.
 
 TRIGGERS = [
-    # waits=NEVER for midday's reason and one of its own: where the board and the
-    # sticky share a channel (the default a fresh server is pointed at), a quiet day
-    # never clears the morning board out of `unanswered`, and a quiet day is
-    # precisely when this kind has the most to say -- every server streak is
-    # on the line.
+    # waits=NEVER for the top scores' reason and one of its own: where the board
+    # and the sticky share a channel (the default a fresh server is pointed at),
+    # a quiet day never clears the morning board out of `unanswered`, and a quiet
+    # day is precisely when this kind has the most to say -- every server streak
+    # is on the line.
     Trigger('last_call', 'Last call', 'Streaks about to break, a few hours before the close',
             BOARD, HOURLY, detect_last_call, render_last_call, sample_last_call,
             notify=PING, once=True, waits=NEVER),
-    Trigger('midday', 'Midday standings', 'The points standings so far, once, at the midday hour',
+    Trigger('midday', 'Top scores', 'The best result in each game so far, drawn, once a day',
             BOARD, HOURLY, detect_midday, render_midday, sample_midday, once=True,
             notify=NOTIFY, waits=NEVER),
     # Off until its cadence is settled: a nudge per player, each on the hour that
@@ -1257,7 +1209,7 @@ def loudest(triggers, reply=False):
     flavor lines dropped for the board's budget, or a line that does not
     answer the same message as the post) is left out of the post entirely and
     waits for a later pass, so it must not raise the level of a
-    message it contributed nothing to -- which is how the midday board briefly
+    message it contributed nothing to -- which is how the midday post briefly
     went out as a ping on an hour the nudge also fired.
 
     A reply is never silent: it answers somebody's result, so it lands at
@@ -1291,7 +1243,7 @@ def compose(found, tick):
     trigger, events = body
     rendered = trigger.render(events, tick)
     if trigger.kind == BOARD:
-        components = list(rendered.components)
+        components = rendered.components
         if lines:
             # The lines ride under the board as one text display -- unless
             # that breaks the board's budget, in which case they wait: only
@@ -1302,7 +1254,7 @@ def compose(found, tick):
             else:
                 components = with_lines
         return make_post(trigger.key, [(trigger, events, rendered)] + flavors, tick,
-                         components=components, board=True)
+                         components=components, picture=rendered.picture, board=True)
     content = rendered.content + ('\n' + '\n'.join(lines) if lines else '')
     return make_post(trigger.key, [(trigger, events, rendered)] + flavors, tick,
                      content=content, components=button_rows(rendered.buttons))

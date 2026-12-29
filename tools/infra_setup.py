@@ -114,9 +114,9 @@ FUNCTIONS = [
         runtime='python3.13',
         # The hourly tick loops every guild and re-parses each one's history.
         timeout=120,
-        # Same Pillow reasoning as the sticky below, on up to 8 pages of
-        # history: this function decodes Wordle grids and avatars too, and at
-        # 128MB its measured peak was 104MB -- one large image from an OOM.
+        # Decoding Wordle grids and avatars peaked at 104MB before the boards
+        # were pictures. Drawing every guild's leaderboard in one run, over
+        # their whole archives, peaks at about 215MB.
         memory=512,
         env=COMMON_ENV + ('TEST_CHANNEL_ID',),
         # Named 'time' for historical reasons. EventBridge cannot rename a rule
@@ -135,7 +135,7 @@ FUNCTIONS = [
         # longer wall just means fewer deferrals; 55s keeps a full run under
         # the every-minute schedule period so runs can never overlap.
         timeout=55,
-        # Pillow decodes Wordle result images; 128MB leaves no headroom for it.
+        # As above: it decodes the same images, and draws the live scores.
         memory=512,
         env=COMMON_ENV + ('TEST_CHANNEL_ID',),
         rule='daily-game-sticky',
@@ -150,7 +150,7 @@ FUNCTIONS = [
         timeout=30,
         # 1769MB buys a full vCPU during the invoke phase (512MB was ~0.3): the
         # residual cold-ACK work inside Discord's 3s window and the phase-two
-        # render (history parse, streak math, the occasional Pillow decode) are
+        # render (history parse, streak math, drawing the picture) are
         # CPU-bound, and at a couple dozen clicks a day the extra GB-seconds
         # stay far inside the free tier.
         memory=1769,
@@ -691,8 +691,8 @@ def report_guilds(cv):
         cv.skip('cannot read the GUILDS partition from here')
         return
     if not items:
-        cv.skip('no guilds configured -- run /setup in the server and pick a '
-                'board channel (nothing posts until then)')
+        cv.skip('no guilds configured -- run /setup in the channel the board '
+                'should post in (nothing posts until then)')
         return
     for item in items:
         gid = item.get('guild_id') or item['SK'].split('#', 1)[-1]
