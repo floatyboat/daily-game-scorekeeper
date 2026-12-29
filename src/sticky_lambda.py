@@ -274,8 +274,8 @@ def crown_line(holders):
 def current_crown(cfg, today_day):
     """[(uid, boards in a row)] for the champion line, or [] for no line: the
     setting is off, the board is paused so nobody is being crowned (the rule
-    that drops the Yesterday link too), or the store can't say -- fail-open,
-    like the streak flair."""
+    that drops the Yesterday link too), whoever has it has opted out since, or
+    the store can't say -- fail-open, like the streak flair."""
     if not (cfg['sticky_crown'] and cfg['daily_enabled'] and cfg['guild_id']):
         return []
     try:
@@ -283,7 +283,8 @@ def current_crown(cfg, today_day):
     except Exception as e:
         print(f'store: crown read failed, rendering without it -- {type(e).__name__}: {e}')
         return []
-    return store.display_crown(item, cfg['last_posted_day'], today_day)
+    holders = store.display_crown(item, cfg['last_posted_day'], today_day)
+    return [(uid, run) for uid, run in holders if uid not in cfg['opted_out']]
 
 
 def build_sticky_content(results, server_streak=0, crown=()):

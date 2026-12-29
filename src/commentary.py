@@ -171,7 +171,7 @@ class Tick:
     games: list          # built Game list, counted games only
     rotation: object     # today's key list, or None when unrestricted
     streaks: object      # gather_streaks bundle, or None
-    known_players: set   # every uid with a finalized result in this guild, ever
+    known_players: set   # every uid with a finalized result in this guild, ever, that still counts
     player_aggs: object  # callable(uid) -> {SK: item}, memoized by the caller
     state: dict          # {'announced': [event ids that have gone out today]}
     board_posted: bool   # the board covering yesterday has gone out (or there is none)
@@ -277,7 +277,8 @@ def make_tick(so_far, now, aggs, state, bot_id):
         cfg=cfg, now=now, today=today, day=day, start=start, close=close,
         so_far=so_far, posts=list(reversed(so_far.parse.posts)), games=so_far.games,
         rotation=so_far.rotation, streaks=so_far.streaks,
-        known_players=store.known_players(aggs), player_aggs=so_far.player_aggs, state=state,
+        known_players=store.known_players(aggs).difference(cfg['opted_out']),
+        player_aggs=so_far.player_aggs, state=state,
         board_posted=board_posted, channel=store.sticky_channel(cfg),
         unanswered={cid: unanswered_posts(msgs, bot_id) for cid, msgs in by_channel.items()})
 
@@ -634,9 +635,10 @@ def render_last_call(events, tick):
     One line per streak. The fire after a game's name is the server's streak,
     as on the board's game titles, there only while that streak is on the
     line. After it come the players whose own streak there is on the line,
-    each pinged: a bare name when theirs is as long as the server's, since
-    they scored on every day of it and the number is already on the line, and
-    their own number when it is shorter."""
+    each pinged unless they have switched that off on /settings: a bare name
+    when theirs is as long as the server's, since they scored on every day of
+    it and the number is already on the line, and their own number when it is
+    shorter."""
     e = events[0]
     server = e['server'] or {'overall': 0, 'games': []}
     fires = dict(server['games'])           # game key: the server's streak
@@ -669,7 +671,8 @@ def render_last_call(events, tick):
     components = [block(HEADER_COLOR, heading)]
     if games:
         components.append(block(SCORES_COLOR, games))
-    return Rendered(components=components, mentions=[p['uid'] for p in e['players']])
+    return Rendered(components=components, mentions=[
+        p['uid'] for p in e['players'] if p['uid'] not in tick.cfg['last_call_muted']])
 
 
 def sample_last_call(tick):

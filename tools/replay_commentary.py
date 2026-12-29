@@ -214,7 +214,8 @@ def replay(session, cfg, day, archive, history, overrides, nudge_after, midday_h
         for cadence in ([commentary.HOURLY, commentary.STICKY] if minute.minute == 0
                         else [commentary.STICKY]):
             parse = parse_results(visible, today, tz, cfg['hours_after_midnight'],
-                                  cfg['time_window_hours'], keys=counted, avatar_hashes=pool)
+                                  cfg['time_window_hours'], keys=counted,
+                                  opted_out=cfg['opted_out'], avatar_hashes=pool)
             so_far = ServerDay(cfg_now, today, visible, parse, roster,
                                lambda uid: per_player.get(uid, {}))
             # As they stood that day, where it would read the table's: today's.
