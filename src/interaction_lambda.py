@@ -17,11 +17,10 @@ from pictures import scoreboard_picture, stats_picture
 from scoreboard import (
     DISCORD_API_BASE, make_session, fetch_messages, fetch_day, merged,
     reference_date, safe_guild_id, gather_streaks, is_sticky_message, bot_standing,
-    missing_permissions, listing, permission_list, send,
+    missing_permissions, listing, permission_list, send, button_rows,
     GAMES_BUTTON_CUSTOM_ID, SCORES_BUTTON_CUSTOM_ID,
     TEXT_CHANNEL_TYPES, PERM_ADMINISTRATOR, PERM_MANAGE_GUILD, CHANNEL_NEEDS,
-    MAX_BUTTONS_PER_ROW, MAX_PLAY_GAMES, MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL,
-    FLAG_IS_COMPONENTS_V2,
+    MAX_PLAY_GAMES, MAX_MESSAGE_LENGTH, FLAG_EPHEMERAL, FLAG_IS_COMPONENTS_V2,
 )
 from server_day import archived_days, read_day, server_leaderboard
 import settings_page
@@ -531,11 +530,7 @@ def play_view(channel_id, cfg, user_id=None, show_all=False):
     # off. The list is in play-count order: what goes is what the server plays
     # least.
     hidden = max(0, len(buttons) - MAX_PLAY_GAMES)
-    buttons = buttons[:MAX_PLAY_GAMES]
-
-    action_rows = []
-    for i in range(0, len(buttons), MAX_BUTTONS_PER_ROW):
-        action_rows.append({"type": 1, "components": buttons[i:i + MAX_BUTTONS_PER_ROW]})
+    action_rows = button_rows(buttons[:MAX_PLAY_GAMES])
 
     # A "surprise me" shortcut: one random unplayed game as its own grey link
     # button on its own row above the list. Resolved here, at click time, so the

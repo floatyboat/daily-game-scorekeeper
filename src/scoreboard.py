@@ -107,6 +107,12 @@ MAX_MESSAGE_LENGTH = 2000    # characters in one message's content
 MAX_PLAY_GAMES = MAX_BUTTONS_PER_ROW * ((MAX_TOTAL_COMPONENTS - 3) // (1 + MAX_BUTTONS_PER_ROW))
 
 
+def button_rows(buttons):
+    """Buttons in the action rows a message holds them in."""
+    return [{'type': 1, 'components': buttons[i:i + MAX_BUTTONS_PER_ROW]}
+            for i in range(0, len(buttons), MAX_BUTTONS_PER_ROW)]
+
+
 # (connect, read) seconds applied to every Discord call made through
 # make_session. requests has no default timeout, and Discord occasionally stalls
 # a connection rather than erroring on it, so an uncapped call waits for the
