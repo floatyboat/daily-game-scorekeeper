@@ -4,6 +4,7 @@ no messages, so hearing one takes a connection that is held open (Line).
 """
 import json
 import random
+import ssl
 import time
 
 import requests
@@ -25,6 +26,11 @@ DISPATCH, HEARTBEAT, IDENTIFY, RECONNECT, INVALID_SESSION, HELLO, HEARTBEAT_ACK 
 # allowed, a thousand, which would take the whole bot down with the line. So a
 # line that keeps dropping stops short of that and waits for the count to reset.
 SESSIONS_SPARE = 100
+
+# The certificate authorities requests trusts, so that both ways of reaching Discord
+# go by the same ones. Left alone, a websocket goes by the machine's, and a Mac's
+# Python can come without any.
+_tls = ssl.create_default_context(cafile=requests.certs.where())
 
 NAME = 'daily-game-bot'     # how the connection introduces itself
 HELLO_WITHIN = 20       # seconds a new connection has to say hello
@@ -84,8 +90,9 @@ class Line:
         if left < SESSIONS_SPARE:
             raise Dropped(f'only {left} session starts left today')
         # The heartbeat below is the keepalive, so the library's own is off.
-        self._socket = connect(f"{gateway['url']}/?v=10&encoding=json", ping_interval=None,
-                               compression=None, max_size=None, close_timeout=2)
+        self._socket = connect(f"{gateway['url']}/?v=10&encoding=json", ssl=_tls,
+                               ping_interval=None, compression=None, max_size=None,
+                               close_timeout=2)
         self._sequence = None
         # The hello is awaited like the answer to a heartbeat already sent.
         self._answered, self._beat_at = False, time.monotonic() + HELLO_WITHIN
