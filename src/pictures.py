@@ -149,7 +149,7 @@ def keep_posted(session, cfg, field, showing):
         sent = post_silently(session, channel, picture)
     now = {'channel': channel, 'message': sent['id'], 'shows': showing.key}
     if store.swap_kept_message(gid, slot, was, now):
-        cfg[slot] = now
+        cfg[slot] = now     # settle goes by it, right after this
     elif did == 'posted':
         session.delete(_message_url(channel, sent['id']))
         return 'left to the run that posted first'
@@ -167,14 +167,14 @@ def settle(session, cfg):
     take turns for ever."""
     kept = {slot: cfg[slot] for slot in store.KEPT_MESSAGES.values()
             if cfg[slot] and cfg[slot]['channel'] in store.picture_channels(cfg)}
-    last_ones = {was['message'] for was in kept.values()}
+    ours = {was['message'] for was in kept.values()}
     buried = [slot for slot, was in kept.items()
-              if _last_message(session, was['channel']) not in last_ones]
+              if _last_message_id(session, was['channel']) not in ours]
     moved = [_move_down(session, cfg, slot) for slot in buried]
     return f'{sum(moved)} moved down' if moved else 'at the bottom'
 
 
-def _last_message(session, channel_id):
+def _last_message_id(session, channel_id):
     channel = _seen(session, f'{DISCORD_API_BASE}/channels/{channel_id}')
     return channel and channel['last_message_id']
 
