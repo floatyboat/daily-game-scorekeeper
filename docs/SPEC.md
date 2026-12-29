@@ -12,8 +12,8 @@ deployment serves any number of servers; all per-server configuration lives in t
 | Lambda | Module | Trigger | Role |
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); then the leaderboard channel's picture, once there is a new day for it (see The picture channels); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
-| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next takes over | Stays connected to Discord around the clock, and has the sticky lambda go over a server whenever something is posted in one of its scores channels (see Listening) |
-| `daily-game-sticky` | `src/sticky_lambda.py` | The listener, one server at a time; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for every server while no listener is on watch | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), and keeps the live scores channel's picture on today so far, sticky or no sticky (see The picture channels) |
+| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next takes over | Stays connected to Discord around the clock, and has the sticky lambda go over a server whenever something is posted in one of its scores channels, or somebody posts below one of its pictures (see Listening) |
+| `daily-game-sticky` | `src/sticky_lambda.py` | The listener, one server at a time; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for every server while no listener is on watch | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), keeps the live scores channel's picture on today so far, sticky or no sticky, and puts that picture and the leaderboard's back at the bottom of their channels when somebody has posted below them (see The picture channels) |
 | `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/leaderboard`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
 Shared modules: `game_parser.py` (game specs, parsing, scoring, the board in words),
@@ -190,8 +190,8 @@ few enough values is a menu, anything else a text box.
 | `minimum_players` | Board | `1` | Games with fewer players are hidden and score nobody |
 | `rotation_off_mode` | Board | `shown` | Board display of off-rotation plays: `shown` below the scored games, or `hidden` |
 | `pin_keep_days` | Board | `30` | Days of boards kept pinned (1–`PIN_CAP`); older ones are unpinned |
-| `live_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with today's scoreboard, updated as results come in; unset, there is none — see The picture channels |
-| `leaderboard_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with the leaderboard, redrawn for each new day on record; unset, there is none — see The picture channels |
+| `live_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with today's scoreboard at its bottom, updated as results come in; unset, there is none — see The picture channels |
+| `leaderboard_channel_id` | Live scores & leaderboard | unset | Channel that keeps one message with the leaderboard at its bottom, redrawn for each new day on record; unset, there is none — see The picture channels |
 | `rotation_count` | Rotation | `5` | Games in the daily rotation, fixed games included; the upper bound is `len(GAME_SPECS)` (currently 33), so adding a game widens it; the form offers a menu while the values fit in one (25 games or fewer) and a text box past that, as now, and reads either shape back |
 | `rotation_mode` | Rotation | `swap` | `swap` replaces under-played members, `random` re-draws daily |
 | `rotation_keep_players` | Rotation | `5` | Swap threshold to hold a seat: a scored game under it rotates out |
@@ -240,13 +240,13 @@ reaches it loses its oldest messages, never its newest. The reads are merged new
 by snowflake id and parsed as one (`merged`), so a player's earliest result in a game
 counts wherever it was posted. A channel Discord refuses or no longer has (403, 404)
 is left out of the read rather than failing it: a scores channel an admin has since
-locked or deleted costs only its own results. The live scores and leaderboard channels
-are never read: a result posted in one counts only if it is a scores channel too.
+locked or deleted costs only its own results. No results are read from the live scores and
+leaderboard channels: one posted there counts only if it is a scores channel too.
 
 A channel is checked before it is saved (`resolve_channel`), a first `/setup`'s included,
-against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel and Send
-Messages in every one of them, Read Message History in the ones it reads, and Attach Files
-in the ones it posts pictures in, which is all but the extra scores channels. What
+against what the bot needs there (`scoreboard.CHANNEL_NEEDS`): View Channel, Send Messages
+and Read Message History in every one of them, and Attach Files in the ones it posts
+pictures in, which is all but the extra scores channels. What
 the bot holds is worked out the way Discord does, from the guild's roles, the bot's, and
 the channel's overwrites (`scoreboard.missing_permissions`), and a channel short of
 anything is refused with the permissions to grant, rather than going dark later. The
@@ -1109,6 +1109,17 @@ into a PNG by resvg, one small wheel and no browser.
   conditional write, so of two runs that both post, the later one takes its own back down.
   Until a day's first result the live scores show the last board posted, copied out of its
   message.
+- **Back to the bottom** (`pictures.settle`). A message can't move, so when somebody has
+  posted below a picture it is posted again, silently, and the old message is deleted, as
+  the sticky is in its channel. That waits until nobody has posted there for fifteen seconds
+  (see Listening), so a conversation is followed by one move and not broken up by several.
+  The picture is copied out of its own message, which takes no reading of results and no
+  drawing. A move and an update are separate steps: a result that lands while people talk is
+  in the picture within seconds, wherever it is by then. Whatever people have added to the
+  old message, such as a reaction or a pin, goes with it. A picture in the sticky's channel
+  stays where it was posted, since the bottom of a channel holds one message and that is the
+  sticky, which `/setup` says when it is picked. Two pictures in one channel each count the
+  other as part of the bottom, or they would take turns for ever.
 
 ## Commands
 
@@ -1243,15 +1254,23 @@ result by seconds, and a server where nothing happens costs next to nothing.
     the daily lambda's record of a board posted or a rotation drawn.
   - Each new hour on the server's clock, which is when its day can start and the
     commentary's window opens, and which picks up whatever the others let through.
+  - The end of a conversation below one of its pictures: fifteen seconds without another
+    message from anybody. Only the pictures are gone over then (see The picture channels).
+    What another bot posts there waits for the new hour's pass, or two bots that each keep a
+    message at the bottom would take turns for ever.
 - **Running one.** The listener invokes the sticky lambda with `{'guild_id': ...}` and waits
-  for the answer. A server gets one pass at a time, ten seconds apart at least, and no more
-  than three run at once, since the account runs ten lambdas at most, clicks included. A
-  pass that fails gets another after a minute, then after two, four and so on.
+  for the answer. With `'pictures': false` in there too the pass leaves the pictures where
+  they are, because people are talking below one, and with `'scores': false` it does nothing
+  but put them back, because their having stopped is all that has happened. A server gets one
+  pass at a time, ten seconds apart at least, and no more than three run at once, since the
+  account runs ten lambdas at most, clicks included. A pass that fails gets another after a
+  minute, then after two, four and so on.
 - **Nobody on watch.** The sticky lambda also has a schedule of its own, every minute. While a
   listener is on watch (`store.someone_listening`), all that does is keep the function warm.
   With the listener broken, switched off or cut off from Discord, it goes over every server
   itself. A probe skips the settled ones: it reads one message per scores channel, and stops
-  there if that is still the one the last pass left.
+  there if that is still the one the last pass left. The pictures are kept up to date
+  meanwhile, but stay where they are.
 - **The connection** (`gateway.Line`). It asks for `GUILD_MESSAGES` alone, an intent that
   needs no switch turned on in the Developer Portal. Without `MESSAGE_CONTENT` the events say
   who posted where but not what, which is enough: the pass reads the channel for itself.
@@ -1276,10 +1295,10 @@ result by seconds, and a server where nothing happens costs next to nothing.
   any hour. The day it tracks is whichever one `reference_date` says is open, so it rolls
   over to "No scores yet today" at each guild's **day start** rather than waiting for the
   board. It reads every scores channel and settles the sticky in its own. A guild with a
-  live scores channel gets the pass with or without a sticky. The Yesterday button links
-  the newest board in the board channel, wherever the sticky lives. Between day start and
-  a later post hour that board still covers the day before the one being tracked, so the
-  button is dropped until `last_posted_day` reaches that day.
+  live scores or leaderboard channel gets the pass with or without a sticky. The Yesterday
+  button links the newest board in the board channel, wherever the sticky lives. Between day
+  start and a later post hour that board still covers the day before the one being tracked,
+  so the button is dropped until `last_posted_day` reaches that day.
 - Link-preview suppression rides on that pass: each message the sticky counts, in whichever
   scores channel, also gets its
   embeds flagged away when its game has `game_strip_previews` on (every game, by default).

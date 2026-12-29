@@ -14,7 +14,9 @@ What starts a pass (Watch):
 - a change to its settings, whether from /setup or the daily lambda's own record of
   a board posted or a rotation drawn;
 - each new hour on its clock, which is when its day can start, and which also picks
-  up anything the other two let through.
+  up anything the others let through;
+- the end of the talk below one of its pictures, which can then go back to the bottom
+  of its channel.
 """
 import hashlib
 import json
@@ -40,6 +42,10 @@ STICKY_FUNCTION = 'daily-game-sticky'
 # gives Discord time to add the link preview the pass strips; how long after the
 # bot does; and how long after the pass before it, however busy the channel is.
 QUICK, SLOW, APART = 2, 60, 10
+
+# How long the talk below a picture has to have stopped before the picture goes back
+# to the bottom of its channel, so that it doesn't jump about in the middle of it.
+LULL = 15
 
 # How long after a pass that failed the server gets another, doubling each time
 # it fails again. The new hour starts one whatever this comes to.
@@ -93,9 +99,11 @@ class Watch:
 
     def __init__(self):
         self.channels = None    # channel id -> the server whose results it holds
+        self.pictures = {}      # channel id -> the server whose picture is at its bottom
         self.early = []         # what was heard before the first look said that
         self.seen = {}          # guild id -> its state_of at the last look
         self.due = {}           # guild id -> when its next pass can start
+        self.quiet = {}         # guild id -> when its pictures can go back down
         self.started = {}       # guild id -> when its last one did
         self.failed = {}        # guild id -> how many have failed in a row
 
@@ -108,9 +116,11 @@ class Watch:
         if self.channels is None:
             self.early.append((name, message))
             return
-        guild_id = self.channels.get(message.get('channel_id'))
-        if guild_id:
-            self.want(guild_id, QUICK if by_someone(name, message) else SLOW)
+        channel, someone = message.get('channel_id'), by_someone(name, message)
+        if channel in self.channels:
+            self.want(self.channels[channel], QUICK if someone else SLOW)
+        if channel in self.pictures and someone and name == 'MESSAGE_CREATE':
+            self.quiet[self.pictures[channel]] = time.time() + LULL
 
     def look(self, configs):
         """Take in the servers as they are set up now. One not seen before, which
@@ -118,12 +128,15 @@ class Watch:
         live = {cfg['guild_id']: cfg for cfg in configs if store.keeps_live(cfg)}
         self.channels = {channel: guild_id for guild_id, cfg in live.items()
                          for channel in store.input_channels(cfg)}
+        self.pictures = {channel: guild_id for guild_id, cfg in live.items()
+                         for channel in store.picture_channels(cfg)}
         seen = {guild_id: state_of(cfg) for guild_id, cfg in live.items()}
         for guild_id, state in seen.items():
             if self.seen.get(guild_id) != state:
                 self.want(guild_id, 0)
         self.seen = seen
         self.due = {guild_id: at for guild_id, at in self.due.items() if guild_id in live}
+        self.quiet = {guild_id: at for guild_id, at in self.quiet.items() if guild_id in live}
         while self.early:
             self.hear(*self.early.pop(0))
 
@@ -134,13 +147,24 @@ class Watch:
     def ready(self, running):
         """The servers whose passes can start, longest due first, leaving out the
         ones with a pass still running."""
-        now = time.time()
-        return sorted((guild_id for guild_id, at in self.due.items()
-                       if at <= now and guild_id not in running), key=self.due.get)
+        now, first = time.time(), dict(self.quiet)
+        for guild_id, at in self.due.items():
+            first[guild_id] = min(at, first.get(guild_id, at))
+        return sorted((guild_id for guild_id, at in first.items()
+                       if at <= now and guild_id not in running), key=first.get)
 
     def start(self, guild_id):
-        del self.due[guild_id]
-        self.started[guild_id] = time.time()
+        """Take a server's pass off the list. Returns the event for it, which says
+        what of the server to go over: not the pictures while people talk below
+        them, and not the scores when that having stopped is all there is."""
+        self.started[guild_id] = now = time.time()
+        scores = guild_id in self.due and self.due[guild_id] <= now
+        pictures = guild_id not in self.quiet or self.quiet[guild_id] <= now
+        if scores:
+            del self.due[guild_id]
+        if pictures:
+            self.quiet.pop(guild_id, None)
+        return {'guild_id': guild_id, 'scores': scores, 'pictures': pictures}
 
     def finish(self, guild_id, error):
         """Take in how a pass ended: error is what stopped it, or None."""
@@ -154,7 +178,7 @@ class Watch:
     def notes(self):
         """What the next listener has to know to carry on from here."""
         return {'at': int(time.time()), 'seen': self.seen, 'failed': self.failed,
-                'due': {guild_id: int(at) for guild_id, at in self.due.items()}}
+                'due': {guild_id: int(at) for guild_id, at in {**self.quiet, **self.due}.items()}}
 
     def carry_on(self, notes):
         self.seen = notes['seen']
@@ -179,10 +203,9 @@ class Every:
         self.at = 0
 
 
-def run_pass(guild_id):
+def run_pass(event):
     """Have the sticky lambda go over one server, and wait until it has."""
-    answer = _lambda.invoke(FunctionName=STICKY_FUNCTION,
-                            Payload=json.dumps({'guild_id': guild_id}).encode())
+    answer = _lambda.invoke(FunctionName=STICKY_FUNCTION, Payload=json.dumps(event).encode())
     if answer.get('FunctionError'):
         raise RuntimeError(answer['Payload'].read().decode()[:500])
 
@@ -268,8 +291,7 @@ class Listener:
             store.keep_watch(self.id, WATCH_FOR)
             self.watch.look(store.all_configs())
         for guild_id in self.watch.ready(self.passes)[:PASSES - len(self.passes)]:
-            self.watch.start(guild_id)
-            self.passes[guild_id] = self.pool.submit(run_pass, guild_id)
+            self.passes[guild_id] = self.pool.submit(run_pass, self.watch.start(guild_id))
 
 
 def rehearse(seconds=30):

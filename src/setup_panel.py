@@ -875,6 +875,10 @@ def status_lines(cfg, updates, problems):
         notes.append('The leaderboard goes up within the hour.')
     elif updates.get(store.LEADERBOARD_CHANNEL):
         notes.append('The leaderboard goes up after the first daily board.')
+    if after['sticky_enabled'] and any(updates.get(field) == store.sticky_channel(after)
+                                       for field in store.KEPT_MESSAGES):
+        notes.append("In the sticky's channel only the sticky stays at the bottom. For a picture "
+                     'that does too, pick a channel of its own.')
     if updates.get('reactions_enabled'):
         notes.append('Reactions need **Add Reactions** in the scores channels. Most servers '
                      "give it to everyone; where yours doesn't, grant it to the bot's role.")

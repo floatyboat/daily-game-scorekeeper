@@ -1,6 +1,6 @@
 """The bot's pictures as posts: what each one is called, what it says to whoever
 can't see it, the pings it can't make itself, and the channels that keep one up
-to date in place.
+to date and at the bottom.
 """
 import hashlib
 import textwrap
@@ -16,7 +16,7 @@ from history import SPECS, printed, short_date
 from leaderboard import leaderboard
 from scoreboard import (
     DISCORD_API_BASE, FLAG_IS_COMPONENTS_V2, FLAG_SUPPRESS_NOTIFICATIONS, SCOREBOARD_FILE, Picture,
-    posted_picture, send,
+    fetch_messages, posted_picture, send,
 )
 from stats import Window, place
 from stats_card import stats_card
@@ -114,15 +114,15 @@ def live_scores(session, board, roster, last_board):
         key = hashlib.sha256('\n'.join([drawing.body, *faces]).encode()).hexdigest()[:16]
         return Showing(key, lambda: finished(LIVE_FILE, _board_alt(board), drawing, roster))
     picture = posted_picture(last_board) if last_board else None
-    return picture and Showing(last_board['id'], lambda: _copied(session, picture))
+    return picture and Showing(last_board['id'], lambda: _copied(session, picture, LIVE_FILE))
 
 
-def _copied(session, picture):
-    """A posted picture, downloaded to go into another message. The address
-    comes out of a message, so the bot's token stays behind."""
+def _copied(session, picture, file):
+    """A posted picture, downloaded to go into another message, as `file`. The
+    address comes out of a message, so the bot's token stays behind."""
     response = session.get(picture.url, headers={'Authorization': None})
     response.raise_for_status()
-    return Picture(LIVE_FILE, picture.alt, response.content)
+    return Picture(file, picture.alt, response.content)
 
 
 def keep_posted(session, cfg, field, showing):
@@ -148,10 +148,58 @@ def keep_posted(session, cfg, field, showing):
     if not sent:
         sent = post_silently(session, channel, picture)
     now = {'channel': channel, 'message': sent['id'], 'shows': showing.key}
-    if not store.swap_kept_message(gid, slot, was, now) and did == 'posted':
+    if store.swap_kept_message(gid, slot, was, now):
+        cfg[slot] = now
+    elif did == 'posted':
         session.delete(_message_url(channel, sent['id']))
         return 'left to the run that posted first'
     return did
+
+
+def settle(session, cfg):
+    """Keep the pictures at the bottom of their channels (store.picture_channels),
+    as the sticky is in its own: each one that something has been posted below goes
+    up again under it, silently, and the old message comes down. Returns what was
+    done, for the log."""
+    channels = store.picture_channels(cfg)
+    moved = [_move_down(session, cfg, slot) for slot in store.KEPT_MESSAGES.values()
+             if cfg[slot] and cfg[slot]['channel'] in channels
+             and _buried(session, cfg, cfg[slot])]
+    return f'{sum(moved)} moved down' if moved else 'at the bottom'
+
+
+def _buried(session, cfg, was):
+    """Whether anything has been posted below a kept message. The server's other
+    picture doesn't count, or two that share a channel would take turns for ever.
+    A channel whose messages the bot may not read comes back empty, and its picture
+    stays where it is."""
+    kept = {cfg[slot]['message'] for slot in store.KEPT_MESSAGES.values() if cfg[slot]}
+    for message in fetch_messages(session, was['channel'], limit=len(kept)):
+        if message['id'] == was['message']:
+            return False
+        if message['id'] not in kept:
+            return True
+    return False
+
+
+def _move_down(session, cfg, slot):
+    """Post the picture of a kept message again, below everything in its channel,
+    and delete whichever of the two isn't on record after that: the old one, or this
+    one when another run has got there first. The picture is the message's own, which
+    spares drawing it again. Returns whether it moved."""
+    was = cfg[slot]
+    message = session.get(_message_url(was['channel'], was['message']))
+    if message.status_code == 404:      # deleted by somebody: the next update posts another
+        return False
+    message.raise_for_status()
+    picture = posted_picture(message.json())
+    sent = post_silently(session, was['channel'], _copied(session, picture, picture.file))
+    now = {**was, 'message': sent['id']}
+    moved = store.swap_kept_message(cfg['guild_id'], slot, was, now)
+    session.delete(_message_url(was['channel'], (was if moved else now)['message']))
+    if moved:
+        cfg[slot] = now
+    return moved
 
 
 def post_silently(session, channel_id, picture):

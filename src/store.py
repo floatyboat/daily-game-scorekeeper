@@ -85,7 +85,8 @@ MAX_BUTTONS_PER_ROW = 5
 # under: where the daily board posts, where the sticky lives when that is not
 # the board channel, and the extra channels results are read from. Results
 # count in every one of those (input_channels). The last two hold one picture
-# each, kept up to date in place, and nothing is read from them.
+# each, kept up to date and at the bottom (picture_channels), and no results are
+# read from them.
 BOARD_CHANNEL, STICKY_CHANNEL, EXTRA_INPUTS, LIVE_CHANNEL, LEADERBOARD_CHANNEL = (
     'board_channel_id', 'sticky_channel_id', 'extra_input_channel_ids',
     'live_channel_id', 'leaderboard_channel_id')
@@ -361,13 +362,13 @@ CONFIG_FIELDS = [
                 maximum=PIN_CAP,
                 describe=f'1-{PIN_CAP}. Pins are shared with everything else pinned in the channel.'),
 
-    # Channels of their own for the two pictures that stay put: off until one is
+    # Channels of their own for the two pictures that stay up: off until one is
     # picked, and left empty again they are taken down.
     ConfigField(LIVE_CHANNEL, section='channels', label='Live scores channel',
-                describe='One message with the scoreboard, updated as results come in. '
+                describe='The scoreboard, updated as results come in and kept at the bottom. '
                          'Leave empty for none.'),
     ConfigField(LEADERBOARD_CHANNEL, section='channels', label='Leaderboard channel',
-                describe='One message with the last 30 days and all time, updated with each board. '
+                describe='The last 30 days and all time, updated daily and kept at the bottom. '
                          'Leave empty for none.'),
 
     # Score only a rotating subset of the rotation's games each day. The two swap
@@ -514,6 +515,15 @@ def input_channels(cfg):
     if not cfg[BOARD_CHANNEL]:
         return []
     return list(dict.fromkeys([cfg[BOARD_CHANNEL], sticky_channel(cfg), *cfg[EXTRA_INPUTS]]))
+
+
+def picture_channels(cfg):
+    """The channels whose picture is kept at the bottom, each once: the live scores
+    one and the leaderboard one. Not the one the sticky lives in, which has the
+    bottom to itself: a picture there stays where it was posted."""
+    sticky = sticky_channel(cfg) if cfg['sticky_enabled'] else None
+    return [channel for channel in dict.fromkeys(cfg[field] for field in KEPT_MESSAGES)
+            if channel and channel != sticky]
 
 
 def post_hour(cfg):
@@ -956,12 +966,13 @@ def all_configs():
 def keeps_live(cfg):
     """Whether a server has anything for the sticky lambda to keep up to date:
     the sticky, or a live scores channel, or the picture in one since cleared,
-    which still has to come down.
+    which still has to come down, or a leaderboard to keep at the bottom.
 
     missing_since: the bot is not in that server any more (the daily lambda's
     hourly reconcile decides this), so there is nothing there to post into.
     """
-    return bool((cfg['sticky_enabled'] or cfg[LIVE_CHANNEL] or cfg['live_message'])
+    return bool((cfg['sticky_enabled'] or cfg[LIVE_CHANNEL] or cfg['live_message']
+                 or cfg[LEADERBOARD_CHANNEL])
                 and cfg[BOARD_CHANNEL] and not cfg['missing_since'])
 
 

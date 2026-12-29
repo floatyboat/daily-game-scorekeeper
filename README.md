@@ -18,8 +18,8 @@ By default, the app picks a rotation of games for the day for users to compete i
 | Surface | What it is |
 |---|---|
 | **Daily scoreboard** | A picture, posted and pinned to the board channel once a day at the server's chosen hour: a row for each game and a column for each player, with gold, silver and bronze in every game, the day's points, the server's streaks and each player's own. A line under it pings everyone who's on it. With only one game played, every result in it is drawn instead. |
-| **Live scores** | The same picture for today so far, in one message that's updated within seconds of each result. Off until an admin picks a channel for it. |
-| **Leaderboard** | One picture with the last 30 days beside all time: standings, champions, rivals, closest finishes, records and streaks, updated with each day's board. Off until an admin picks a channel for it. |
+| **Live scores** | The same picture for today so far, in one message that's updated within seconds of each result and kept at the bottom of its channel. Off until an admin picks a channel for it. |
+| **Leaderboard** | One picture with the last 30 days beside all time: standings, champions, rivals, closest finishes, records and streaks, updated with each day's board and kept at the bottom of its channel. Off until an admin picks a channel for it. |
 | **Today's games** | Posted at the server's day start while rotation is on (the default): the rotating subset of games that scores today, as play links. Lands right under the board when the board posts at that same hour. Servers that would rather not have a second daily message can switch just this post off. |
 | **Now Playing sticky** | One message kept at the bottom of its channel (the board channel, unless it has one of its own): how much the server has played today, the 🏆 champion (whoever took the 👑 on the last board, with how many in a row), today's games as play buttons, the server streak in its heading, and **Games**, **Scores** and **Yesterday** underneath. |
 | **Reactions** | Within seconds of a result being posted, in any of the server's scores channels, the bot reacts to it with how it went (💯 aced, 😎 great, 🙂 good, 😬 rough, 💩 poop) and where it placed in that game at that moment (🥇 🥈 🥉, 👍 below third, nothing for the first to post). Great, good and rough are set per game; switch reactions off for one game on its **Settings** under Games in `/setup`, or for every game under Basics. |
@@ -92,7 +92,7 @@ permissions and nothing else:
 | Permission | What it's for |
 |---|---|
 | View Channel | Seeing the channels it's set up in |
-| Read Message History | Parsing results posted while it wasn't looking |
+| Read Message History | Parsing results posted while it wasn't looking, and seeing whether its pictures are still at the bottom |
 | Send Messages | Posting the scoreboard and the sticky |
 | Attach Files | The scoreboard and every other picture |
 | Manage Messages | Stripping link previews off the sticky, collapsing duplicate stickies, deleting the Wordle app's daily recap (opt-in) |
@@ -140,13 +140,12 @@ already picked, for anything you'd rather change:
 
 Submit it and the reply is the panel below, where every other setting is one click away;
 close it and the defaults stand. Every channel is checked before it's saved, the one you
-run `/setup` in included: the bot has to be able to see and post in every one of them,
-read the ones results are posted in, and attach files where its pictures go. When it
-can't, the reply to the form names the permission to give its role there (a
-private channel needs the bot's role added to it). If a board channel stops letting the
-bot post later on, the bot says so once in the sticky's channel (when that's another
-channel), naming the permission it's missing, and again only if the channel breaks again
-after it's been fixed.
+run `/setup` in included: the bot has to be able to see, read and post in every one of
+them, and attach files where its pictures go. When it can't, the reply to the form names
+the permission to give its role there (a private channel needs the bot's role added to it).
+If a board channel stops letting the bot post later on, the bot says so once in the
+sticky's channel (when that's another channel), naming the permission it's missing, and
+again only if the channel breaks again after it's been fixed.
 
 ## 3. Tune it (optional)
 
@@ -199,11 +198,13 @@ one long form. Defaults in parentheses.
   in. **Days of boards kept pinned** (`30`, up to 250) shares the channel's pin limit with
   everything else pinned there.
 - **Live scores & leaderboard** — a channel for each of two pictures, both off until you
-  pick one. Each is a single message the bot updates in place, so it notifies nobody.
-  **Live scores channel** shows the day's board as results come in, and the last board
-  until the first of them. **Leaderboard channel** shows the last 30 days and all time, and
-  moves on when the day's board posts. Clear a channel and its picture is taken down. Give
-  them channels of their own that only the bot can post in, so the picture stays in view.
+  pick one. Each is a single message the bot updates in place, so it notifies nobody. When
+  somebody posts below it, it goes back to the bottom as soon as nobody has posted for 15
+  seconds, just as quietly. **Live scores channel** shows the day's board as results come
+  in, and the last board until the first of them. **Leaderboard channel** shows the last 30
+  days and all time, and moves on when the day's board posts. Clear a channel and its
+  picture is taken down. Give them channels of their own: in the sticky's, only the sticky
+  stays at the bottom.
 - **Rotation** — scores only a rotating subset of games each day (on by default).
   **Games scored each day** (`5`) is a hard cap, games always in the rotation (under
   Games) included: when more games qualify than fit, the most-played keep the seats. In the `swap` draw (the default) a seat is earned by play,
