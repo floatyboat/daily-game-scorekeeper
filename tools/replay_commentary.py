@@ -2,11 +2,11 @@
 
 Local-only and read-only: fetches the channel's history and the DAY# archive,
 rebuilds the streak state as it stood the evening before, then walks the day
-minute by minute exactly as the two lambdas would -- the daily lambda's HOURLY
-pass at the top of each hour, the sticky's STICKY pass every minute, the
-morning board landing at post hour -- and prints what the bot would have
-posted, when, and what it held back and why. Nothing is posted, nothing is
-written. Run from the repository root:
+minute by minute as the two lambdas would -- the daily lambda's HOURLY pass at
+the top of each hour, the sticky's STICKY pass over whatever each minute
+brought, the morning board landing at post hour -- and prints what the bot
+would have posted, when, and what it held back and why. Nothing is posted,
+nothing is written. Run from the repository root:
 
     dotenv run -- python3 tools/replay_commentary.py                      # busiest day of the last 60
     dotenv run -- python3 tools/replay_commentary.py --day 2026-09-02

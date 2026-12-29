@@ -249,8 +249,8 @@ def permission_list(bits):
 
 
 # Guild aggregates change once a day (store.finalize_day), yet gather_streaks
-# runs every minute per sticky guild and on every button click, so the
-# partition Query is cached briefly. Safe across the daily finalize because
+# runs on every sticky pass and on every button click, so the partition Query
+# is cached briefly. Safe across the daily finalize because
 # store.display_streak folds the "played on ref_date" flag in at render time
 # (see the docstring below) -- both sides of the fold display the same
 # numbers; the only lag is cosmetic (players_30d), bounded by the TTL.
@@ -702,8 +702,7 @@ def send_commentary(session, channel_id, post):
     it, and the reply alone pings nobody (replied_user is off): its author
     hears it by the post's level like everyone else, a level that is never
     SILENT for a reply (commentary.loudest). Shared by both passes that post
-    commentary (the daily lambda's hour, the sticky's minute). Returns the
-    message."""
+    commentary (the daily lambda's and the sticky's). Returns the message."""
     flags = FLAG_IS_COMPONENTS_V2 if post.board else FLAG_SUPPRESS_EMBEDS
     if post.notify == SILENT:
         flags |= FLAG_SUPPRESS_NOTIFICATIONS

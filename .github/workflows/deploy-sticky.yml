@@ -6,9 +6,11 @@ on:
   workflow_dispatch:
   push:
     branches: [ master ]
-    # All of src/ but what only the other two functions run.
+    # All of src/ but what only the other functions run.
     paths:
       - 'src/**'
+      - '!src/listener_lambda.py'
+      - '!src/gateway.py'
       - '!src/lambda_function.py'
       - '!src/interaction_lambda.py'
       - '!src/setup_panel.py'

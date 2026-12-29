@@ -12,7 +12,8 @@ deployment serves any number of servers; all per-server configuration lives in t
 | Lambda | Module | Trigger | Role |
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); then the leaderboard channel's picture, once there is a new day for it (see The picture channels); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
-| `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), and keeps the live scores channel's picture on today so far, sticky or no sticky (see The picture channels) |
+| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(0/10 * * * ? *)`, each run lasting until the next takes over | Stays connected to Discord around the clock, and has the sticky lambda go over a server whenever something is posted in one of its scores channels (see Listening) |
+| `daily-game-sticky` | `src/sticky_lambda.py` | The listener, one server at a time; EventBridge rule `daily-game-sticky`, `cron(0/5 * * * ? *)`, for every server while no listener is on watch | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), and keeps the live scores channel's picture on today so far, sticky or no sticky (see The picture channels) |
 | `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/leaderboard`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
 Shared modules: `game_parser.py` (game specs, parsing, scoring, the board in words),
@@ -21,24 +22,27 @@ config schema), `server_day.py` (one server's day, read once per pass for everyt
 pass makes of it), and `commentary.py` (the registry of message kinds the commentary can
 post: it decides and words them, the daily and sticky lambdas send them, one cadence each,
 and the interaction lambda reads it for the Commentary form in `/setup`). `setup_panel.py`,
-the `/setup` panel and its forms, is the interaction lambda's alone. The pictures have
-modules of their own (see Pictures).
+the `/setup` panel and its forms, is the interaction lambda's alone, and `gateway.py`, the
+connection to Discord, the listener's. The pictures have modules of their own (see
+Pictures).
 
-Deployment is zip upload from three GitHub Actions workflows into `us-east-1`; there is
+Deployment is zip upload from four GitHub Actions workflows into `us-east-1`; there is
 no IaC. Each workflow zips the contents of `src/`, `fonts/` included, so the modules land
-at the archive root, which is what `<module>.lambda_handler` requires. Every function
-ships all of `src/`, and a push deploys the ones it can change: a module only one function
-runs (its handler, `setup_panel.py`) redeploys that one, and any other redeploys all three.
+at the archive root, which is what `<module>.lambda_handler` requires. A push deploys the
+functions it can change: a module only one function runs (its handler, `setup_panel.py`,
+`gateway.py`) redeploys that one, and any other redeploys all of them but the listener,
+which imports a handful and is redeployed by those alone.
 
 Dependencies are bundled, never inherited. Every workflow installs `requests`, `Pillow`,
 `python-dateutil`, `resvg-py` and `fonttools` into the zip (plus `PyNaCl` for the
 interaction lambda), then unpacks the finished zip in the image it was built in, imports
 the handler and draws a page with it before uploading, so a missing module, font or
-dependency fails the build. No lambda declares a layer; `tools/infra_setup.py` reports any
-layer it finds as drift and removes it under `--prune`.
+dependency fails the build. The listener draws nothing, so its zip has no fonts and only
+`requests`, `python-dateutil` and `websockets`. No lambda declares a layer;
+`tools/infra_setup.py` reports any layer it finds as drift and removes it under `--prune`.
 
 `tools/infra_setup.py` is the declaration of the stack — table, one IAM role per lambda,
-the three functions, log retention, both schedules, the Function URL — and converges live
+the four functions, log retention, the schedules, the Function URL — and converges live
 state to it. `tools/backfill.py` replays channel history into day items and recomputes
 aggregates. `tools/register_commands.py` registers the slash commands; the interaction
 lambda's workflow runs it after every deploy of that function, with the bot's identity
@@ -118,6 +122,10 @@ SUGGESTIONS                 <gid>#<uid>#<name> one forwarded /suggest: guild_id,
                                                name, url, text (the paste), suggested_at
                                                (first asked), thanked_at (stamped by
                                                tools/broadcast.py once the game ships)
+LISTENER                    LISTENER           the listener on watch (see Listening):
+                                               holder, holds_until, the newest one to
+                                               start, and the notes left for it at a
+                                               hand-over
 ```
 
 Access patterns → reads:
@@ -130,8 +138,8 @@ Access patterns → reads:
   out, as if nobody had played it.
 - **Rollups / rebuild**: a month is ≤31 `DAY#` items, one range Query; pivoted in memory
   for every player at once.
-- **Multi-guild fan-out**: all configs share the `GUILDS` partition, so the scheduled
-  lambdas load every guild with one small Query per tick.
+- **Multi-guild fan-out**: all configs share the `GUILDS` partition, so a lambda that goes
+  over every guild loads them all with one small Query.
 - **Distinct players**: string set on the game aggregate; `ADD` is idempotent, and the
   all-time count is the set length. `players_30d` is computed once per day at finalize from
   the trailing 30 `DAY#` items and stored, so interactive reads stay one small Query.
@@ -145,9 +153,10 @@ its own right.
 
 ## Configuration
 
-Global config is env vars per lambda: `TABLE_NAME`, `DISCORD_BOT_TOKEN`, `DISCORD_BOT_ID`,
-`MINIMUM_STREAK` on all three, plus `TEST_CHANNEL_ID` on the daily and sticky lambdas and
-`DISCORD_PUBLIC_KEY` + `DEV_CHANNEL_ID` on the interaction lambda.
+Global config is env vars per lambda: `TABLE_NAME` and `DISCORD_BOT_TOKEN` on all four,
+`DISCORD_BOT_ID` and `MINIMUM_STREAK` on all but the listener, plus `TEST_CHANNEL_ID` on the
+daily and sticky lambdas and `DISCORD_PUBLIC_KEY` + `DEV_CHANNEL_ID` on the interaction
+lambda.
 
 **Per-server config lives only in the table; there is no env fallback.** Each setting is
 declared once as a `ConfigField` in `store.CONFIG_FIELDS`, from which the default, the
@@ -548,13 +557,14 @@ scores channels hear only replies.
 - **Two cadences.** `HOURLY` kinds run on the daily lambda's tick
   (`lambda_function.commentary_tick`): the scheduled ones — last call, top scores,
   nudge — and the beatable-tie line, a nudge in spirit that waits for the hour and reads
-  beneath the nudge when both fire. `STICKY` kinds run on the sticky's every-minute pass
+  beneath the nudge when both fire. `STICKY` kinds run on the sticky's pass
   (`sticky_lambda.run_commentary`), which already holds the parse: the ones that answer a
   result the moment it lands — first result, lead change, clean sweep, streak milestone —
-  so they post within a minute of the message that caused them, and the sticky reposts
-  beneath them in the same
-  pass (the post is put at the head of the working list before `update_sticky` runs).
-  Each pass evaluates only its own cadence, and both persist to the same state item.
+  so they post within seconds of the message that caused them, and the sticky reposts
+  beneath them in the same pass (the post is put at the head of the working list before
+  `update_sticky` runs). What a gate holds back gets its next chance from whatever opens the
+  gate: a message, the board going out, or the hour (see Listening). Each pass evaluates
+  only its own cadence, and both persist to the same state item.
 - **Three kinds.** `BODY` is the message itself (the nudge): at most one body or board per
   pass, the first in registry order wins and the rest re-detect next time. `BOARD` is a
   Components V2 message as the body: the last call's board, the Top scores picture.
@@ -845,7 +855,7 @@ was great enough to earn one.
   stores back is exactly what was sent. **Both draws are seeded on the message id**, which
   is what makes them safe: the pass is stateless and re-runs over the same result for as
   long as `REACTION_WINDOW` holds it open, skipping what it already added, so an unseeded
-  draw would pile a fresh emoji on every minute. The tier draw takes `seed + tier` and the
+  draw would pile a fresh emoji on every pass. The tier draw takes `seed + tier` and the
   flourish the bare `seed`, keeping the two independent: a result whose tier moves between
   passes (a percentage game whose ceiling shifts) re-draws its tier without disturbing the
   flourishes already on it.
@@ -856,9 +866,9 @@ was great enough to earn one.
   count toward places.
 - **Stateless and bounded.** An emoji the bot already has on a message (`me`) is skipped,
   so the several full passes that see a result add nothing twice. Only results newer than
-  `REACTION_WINDOW` (20 minutes, past the probe's ten, so a reaction that failed is retried
-  by the full pass the probe lets through) are touched, and a pass sends at most
-  `REACTIONS_PER_PASS` (20), so switching it on never sweeps the backlog. It runs after
+  `REACTION_WINDOW` (20 minutes) are touched, and a pass sends at most
+  `REACTIONS_PER_PASS` (20), so switching it on never sweeps the backlog. What a pass didn't
+  get to, or failed at, the next one adds, a minute after the sticky's repost. It runs after
   `update_sticky`, in its own try/except, so a reaction never delays or costs the sticky.
   A 403 ends that pass's reactions in that scores channel, with a note, and the other
   channels carry on: the bot needs **Add Reactions** there. The
@@ -1015,15 +1025,15 @@ retroactively.
   only ever re-list what is on screen. There is no How it works either: the explainer
   already finds a newcomer as the follow-up under their first live view, so the sticky
   spends its width on the games rather than a door nobody needs twice. Neither custom ID is
-  routed any more — the sticky reposts whenever its buttons change, so a stale row lives a
-  minute at most. Yesterday appears only
-  once the board covering the day before the tracked one has posted (`last_posted_day`),
-  so a guild whose post hour is later than its day start loses the button for that morning
-  window rather than pointing it at a day-older board. `sticky_games` is 0 by
-  default, and at 0 the ranking pass is skipped rather than run and thrown away. The sticky
-  is identified by its own Games button, so extra rows never confuse the match; it reposts
-  when its content *or* any button changes, which covers the counts moving, the game row
-  reshuffling as the day's plays land, and an admin resizing or removing it.
+  routed any more — the sticky reposts whenever its buttons change, so a stale row is soon
+  gone. Yesterday appears only once the board covering the day before the tracked one has
+  posted (`last_posted_day`), so a guild whose post hour is later than its day start loses
+  the button for that morning window rather than pointing it at a day-older board.
+  `sticky_games` is 0 by default, and at 0 the ranking pass is skipped rather than run and
+  thrown away. The sticky is identified by its own Games button, so extra rows never confuse
+  the match; it reposts when its content *or* any button changes, which covers the counts
+  moving, the game row reshuffling as the day's plays land, and an admin resizing or
+  removing it.
 
 ## Pictures
 
@@ -1207,6 +1217,50 @@ into a PNG by resvg, one small wheel and no browser.
   | sort clicks desc
   ```
 
+## Listening
+
+Discord sends commands and clicks to the interactions endpoint, but not messages. Those only
+come over its gateway, a websocket somebody has to hold open, so one lambda always does
+(`listener_lambda.py`, over `gateway.py`). When something is posted, it has the sticky lambda
+go over that server and no other. So the sticky, the reactions and the live scores follow a
+result by seconds, and a server where nothing happens costs next to nothing.
+
+- **One after another.** A Lambda gets fifteen minutes, so EventBridge starts a new listener
+  every ten. It connects first, then puts itself forward (`store.join_watch`). The one on
+  watch checks for that every three seconds, finishes the passes it has running, hands over
+  with notes on what is still due, and is done. Both were connected in the meantime, so
+  nothing posted around a hand-over goes unheard. A listener that finds nobody on watch, or
+  only one that hasn't been heard from for 90 seconds, starts afresh, with a pass over every
+  server.
+- **What starts a pass** (`listener_lambda.Watch`).
+  - A message or an edit in one of a server's scores channels, two seconds later, which gives
+    Discord time to add the link preview the pass strips.
+  - Something the bot or another bot posted, a deletion or a stripped preview, a minute
+    later. The bot's own reposted sticky is one, so this is the pass that adds what the last
+    one had to leave (a reaction that failed, a line of commentary), finds the channel
+    settled, and has none after it.
+  - A change to the server's settings, within half a minute, whether from `/setup` or from
+    the daily lambda's record of a board posted or a rotation drawn.
+  - Each new hour on the server's clock, which is when its day can start and the
+    commentary's window opens, and which picks up whatever the others let through.
+- **Running one.** The listener invokes the sticky lambda with `{'guild_id': ...}` and waits
+  for the answer. A server gets one pass at a time, ten seconds apart at least, and no more
+  than three run at once, since the account runs ten lambdas at most, clicks included. A
+  pass that fails gets another after a minute, then after two, four and so on.
+- **Nobody on watch.** The sticky lambda also has a schedule of its own, every five minutes.
+  While a listener is on watch (`store.someone_listening`), all that does is keep the
+  function warm. With the listener broken, switched off or cut off from Discord, it goes over
+  every server itself. A probe skips the settled ones: it reads one message per scores
+  channel, and stops there if that is still the one the last pass left.
+- **The connection** (`gateway.Line`). It asks for `GUILD_MESSAGES` alone, an intent that
+  needs no switch turned on in the Developer Portal. Without `MESSAGE_CONTENT` the events say
+  who posted where but not what, which is enough: the pass reads the channel for itself.
+  Every connection starts a new session rather than resuming the last, and its READY is the
+  cue to go over every server, since whatever was posted before it went unheard. Discord
+  resets the token of a bot that starts more than 1,000 sessions in a day; the listeners
+  start 144, and `Line` stops connecting with 100 left. Being connected also shows the bot
+  as online.
+
 ## Scheduling
 
 - The daily rule is **hourly**, and carries two independently gated stages so one rule
@@ -1218,12 +1272,11 @@ into a PNG by resvg, one small wheel and no browser.
   goes out and whether or not it does, so a server whose board channel refuses the bot still
   has its streaks, its leaderboard and `/stats`. The commentary and the leaderboard follow,
   each guarded on its own (`lambda_function.attempt`).
-- The sticky rule fires every minute, loops guilds the same way, and runs around the
-  clock: the day it tracks is whichever one `reference_date` says is open, so it rolls
+- The sticky's pass over a guild runs when something has happened there (see Listening), at
+  any hour. The day it tracks is whichever one `reference_date` says is open, so it rolls
   over to "No scores yet today" at each guild's **day start** rather than waiting for the
-  board. It reads every scores channel and settles the sticky in its own; the probe that
-  skips a settled guild reads one message per scores channel. A guild with a live scores
-  channel gets the pass with or without a sticky. The Yesterday button links
+  board. It reads every scores channel and settles the sticky in its own. A guild with a
+  live scores channel gets the pass with or without a sticky. The Yesterday button links
   the newest board in the board channel, wherever the sticky lives. Between day start and
   a later post hour that board still covers the day before the one being tracked, so the
   button is dropped until `last_posted_day` reaches that day.
@@ -1266,23 +1319,25 @@ into a PNG by resvg, one small wheel and no browser.
 - The commentary's `HOURLY` kinds ride the same hourly rule, after the board and the
   draw, for guilds with `commentary_enabled` on: their own parse of *today's* scores
   channels, their own try/except, their own summary part — a failed board never costs the
-  hour its commentary, nor the reverse. Its `STICKY` kinds ride the sticky's every-minute
-  pass, on the parse it already makes, again in their own try/except so a commentary
-  failure never costs the channel its sticky. See Commentary.
-- The picture channels ride both rules, each in its own try/except (see The picture
-  channels). The live scores come last on the sticky's pass, off the same parse, so they
-  are at most a minute behind a result. The leaderboard comes last on the hourly tick and
-  reads its guild's config again first, because the board's stage may only just have moved
-  `last_finalized_day` on: the new day is on it the hour the board goes out.
-- Onboarding is automatic: `/setup` writes the config item and the next tick picks the guild
-  up, with no deploy or schedule change. Every tick reads the configs afresh
-  (`store.all_configs`), so a save also reaches the sticky on its next pass, before a pass on
-  the old settings can put the sticky back in a channel it was just moved out of.
+  hour its commentary, nor the reverse. Its `STICKY` kinds ride the sticky's pass, on the
+  parse it already makes, again in their own try/except so a commentary failure never costs
+  the channel its sticky. See Commentary.
+- The picture channels each go with what changes them, in their own try/except (see The
+  picture channels). The live scores come last on the sticky's pass, off the same parse, so
+  they are seconds behind a result. The leaderboard counts closed days only, so no message
+  changes it: it comes last on the hourly tick, and reads its guild's config again first,
+  because the board's stage may only just have moved `last_finalized_day` on: the new day is
+  on it the hour the board goes out.
+- Onboarding is automatic: `/setup` writes the config item, and the listener's next look and
+  the next hourly tick pick the guild up, with no deploy or schedule change. Every pass reads
+  its guild's config afresh, so one on the old settings can't put the sticky back in a
+  channel it was just moved out of.
 - **Test mode is event-driven.** `{'test': true}` on the daily posts every guild's board to
   the test channel (`test_channel_id` in the event overrides the `TEST_CHANNEL_ID` env;
   `guild_id` filters); on the sticky it runs the test channel under a default config, with
   any config field overridable straight from the event. `{'test': true, 'leaderboard': true}`
-  posts every guild's leaderboard instead, whether or not it has a channel for one.
+  posts every guild's leaderboard instead, whether or not it has a channel for one. On the
+  listener it connects to Discord and hangs up again, starting no passes.
 - **Test mode never writes.** It reads the real table and parses the real scores channels, so
   the board it renders is exactly the live one, but no `DAY#` archive, aggregate, rotation or
   `last_posted_day` is touched. `write_day`'s `put_item` is unconditional, so a test parse
@@ -1297,11 +1352,11 @@ into a PNG by resvg, one small wheel and no browser.
 
 ## Membership
 
-A server can remove the bot at any time, and Discord has no way to say so here: the
-removal arrives as a `GUILD_DELETE` gateway event, and there is no gateway connection to
-receive it on. Left undetected, the guild's config keeps being loaded by every tick, and
-every tick spends a Discord call on a channel it can no longer read — hourly for a board,
-once a minute for a sticky — each one landing in the logs as a `FAILED HTTPError: 403`.
+A server can remove the bot at any time, and Discord says so once: the removal arrives as a
+`GUILD_DELETE` gateway event, for whoever is connected at that moment, and the listener's
+line can be down. Left undetected, the guild's config keeps being loaded, and its board and
+its sticky's pass each spend a Discord call every hour on a channel the bot can no longer
+read, landing in the logs as a `FAILED HTTPError: 403`.
 
 - **Polled once an hour**, at the top of the daily lambda's run (`reconcile_membership`).
   One `GET /users/@me/guilds` lists every guild the bot is in, dormant ones included,
@@ -1309,8 +1364,8 @@ once a minute for a sticky — each one landing in the logs as a `FAILED HTTPErr
   "kicked", "channel deleted" and "permissions changed" in exactly the same words, and
   only the first of those should disarm a server.
 - **Absent guilds are marked**, not deleted: `missing_since` is stamped on the config
-  (first sighting only, so it stays a stable "gone since when?"), and both scheduled
-  lambdas skip a marked guild from then on. The guild's days, streaks and settings are
+  (first sighting only, so it stays a stable "gone since when?"), and a marked guild gets
+  no board and no passes from then on. The guild's days, streaks and settings are
   left untouched, so re-adding the bot resumes where it left off instead of starting over.
 - **Returning guilds are unmarked** on the next hour, and the run they are found in picks
   them straight back up — the reconcile reports absent guilds to the caller, so a cleared
@@ -1325,12 +1380,18 @@ once a minute for a sticky — each one landing in the logs as a `FAILED HTTPErr
 
 - Storage: a `DAY#` item is ≈1–3 KB per day per guild, ≈1 MB per year per guild, against
   25 GB of always-free storage.
-- Capacity: 5/5 provisioned covers the daily write burst, the per-minute sticky reads, and
-  interaction clicks, with burst credits absorbing spikes. The one large read is a whole
-  archive, for the leaderboard and `/stats`: about 90 units for two and a half years of
-  days, once per warm process for each new day. A live scores channel adds a small Query
-  for each player on the board to every pass that finds something new. Total provisioned
-  capacity across all tables must stay ≤ 25/25 to remain in the free tier.
+- Compute: Lambda's always-free 400,000 GB-seconds a month are nearly all the listener's. It
+  never stops, so at 128 MB it takes 335,000 of them in a 31-day month, and about 5,000 more
+  for the seconds two of them overlap at each hand-over. A guild costs about 1,000 for the
+  pass every hour gives it, and 2 or 3 each time somebody posts. Past the free tier, 10,000
+  GB-seconds are about $0.17.
+- Capacity: 5/5 provisioned covers the daily write burst, the listener's reads, and
+  interaction clicks, with burst credits absorbing spikes. The listener reads its own item
+  every three seconds and the configs twice a minute, about 0.4 units a second. The one
+  large read is a whole archive, for the leaderboard and `/stats`: about 90 units for two
+  and a half years of days, once per warm process for each new day. A live scores channel
+  adds a small Query for each player on the board to every pass that finds something new.
+  Total provisioned capacity across all tables must stay ≤ 25/25 to remain in the free tier.
 
 ## Rollups (planned)
 

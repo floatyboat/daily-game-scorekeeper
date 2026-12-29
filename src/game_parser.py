@@ -455,11 +455,11 @@ WORDLE_BOT_ID = '1211781489931452447'
 # Parsed results per attachment. Attachments are immutable, so a decoded grid
 # never changes; the avatar-hash pool rides in the key because multi-player
 # attribution depends on it, and a changed pool (a member's new avatar) must
-# recompute. Without this, the sticky's one-minute tick re-downloaded and
-# re-decoded every image it reads on every pass. Only a completed download is
-# cached -- a transient CDN failure stays retryable -- and callers must treat
-# the returned grids as read-only. Cleared wholesale if it somehow outgrows any
-# plausible day's population.
+# recompute. Without this, the sticky pass would download and decode every image
+# of the day again with each new message. Only a completed download is cached --
+# a transient CDN failure stays retryable -- and callers must treat the returned
+# grids as read-only. Cleared wholesale if it somehow outgrows any plausible
+# day's population.
 _wordle_result_cache = {}
 
 
@@ -2149,7 +2149,7 @@ def result_reactions(tier, place, seed=''):
     the message id. Stable is the whole point: the pass is stateless and
     re-runs over the same result for as long as REACTION_WINDOW holds it open,
     skipping the emoji it already added, so a fresh draw each time would pile a
-    new emoji on every minute instead of leaving the first ones alone. The tier
+    new emoji on every pass instead of leaving the first ones alone. The tier
     draw takes `seed + tier` rather than the flourish's bare `seed`, which
     keeps the two independent: a result whose tier moves between passes (a
     percentage game whose ceiling shifts) re-draws its tier without disturbing

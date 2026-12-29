@@ -323,15 +323,16 @@ def reconcile_membership():
     """Mark the guilds the bot has been removed from; unmark the ones it is
     back in. Returns every absent guild id, marked here or already marked.
 
-    Discord announces a removal over the gateway (GUILD_DELETE), and there is
-    no gateway connection to hear it on, so membership is polled instead: one
-    call an hour, against the bot's own guild list rather than per-guild
-    errors, which cannot tell a kick from a deleted channel.
+    Discord announces a removal over the gateway (GUILD_DELETE), but only to
+    whoever is connected at that moment, and the listener's line can be down.
+    So membership is polled: one call an hour, against the bot's own guild list
+    rather than per-guild errors, which cannot tell a kick from a deleted
+    channel.
 
-    Nothing is deleted. A marked guild is simply skipped by both scheduled
-    lambdas, which is what stops a departed server costing a Discord call
-    every tick; its days, streaks and settings stay put, so a re-add resumes
-    instead of starting over, and clears the mark on the next hour.
+    Nothing is deleted. A marked guild is simply skipped by every lambda that
+    goes over them all, which is what stops a departed server costing Discord
+    calls every hour; its days, streaks and settings stay put, so a re-add
+    resumes instead of starting over, and clears the mark on the next hour.
     """
     present = fetch_bot_guild_ids(_session)
     if not present:
