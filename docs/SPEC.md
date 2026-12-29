@@ -1107,9 +1107,10 @@ into a PNG by resvg, one small wheel and no browser.
   follows its setting: a new channel moves it, clearing the channel deletes it, and one
   somebody has deleted comes back with the next update. The record is swapped with a
   conditional write, so of two runs that both post, the later one takes its own back down
-  and leaves the update to the next run.
-  Until a day's first result the live scores show the last board posted, copied out of its
-  message.
+  and leaves the update to the next run. Until a day's first result the live scores show the
+  last board posted, copied out of its message. Discord takes three quick edits to a message
+  over an hour old and then about one every six seconds (error 30046), which passes ten
+  seconds apart stay under.
 - **Back to the bottom** (`pictures.settle`). A message can't move, so once somebody has
   posted below a picture it is posted again, silently, and the old message is deleted, as
   the sticky is in its channel. That waits until nobody has posted there for fifteen
