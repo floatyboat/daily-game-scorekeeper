@@ -553,8 +553,8 @@ def run_guild(cfg, force=False, changed=False):
     # It looks back exactly as far as the pass did (fetch_day), or a channel
     # nobody has posted in for days would look new to it every minute.
     # Bounded by PROBE_MAX_AGE so what a head probe can't see (an edit or
-    # deletion of an older message, a changed avatar) still heals within
-    # minutes rather than waiting on the next new message.
+    # deletion of an older message, a changed avatar, a post below a picture)
+    # still heals within minutes rather than waiting on the next new message.
     gid = cfg['guild_id']
     today_day = store.day_str(today)
     fingerprint = f'{today_day} {store.settings_text(cfg)}'

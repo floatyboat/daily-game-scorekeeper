@@ -238,7 +238,7 @@ def check_can_run():
 
 class Listener:
     """One listener: on the line from its first moments, and on watch from when the
-    one before hands over until the one after asks it to."""
+    one before hands over until the one after asks it to, or it is time to sleep."""
 
     def __init__(self, line, pool):
         self.line, self.pool = line, pool
@@ -251,7 +251,7 @@ class Listener:
         self.glance, self.look = Every(GLANCE_EVERY), Every(LOOK_EVERY)
 
     def listen(self, until):
-        """Carry on until relieved, or until `until`. Returns how it ended."""
+        """Carry on until relieved or asleep, or until `until`. Returns how it ended."""
         while time.time() < until:
             event = self.line.next(timeout=0.5)
             if event:
