@@ -3,6 +3,7 @@ can't see it, the pings it can't make itself, and the channels that keep one up
 to date and at the bottom.
 """
 import hashlib
+import re
 import textwrap
 from typing import Callable, NamedTuple
 
@@ -76,6 +77,11 @@ def names_line(board):
     return '\n'.join(filter(None, ['  '.join(podium), ' '.join(rest)]))
 
 
+def named(posted):
+    """The ids of everyone a posted board's message mentions (names_line)."""
+    return set(re.findall(r'<@(\d+)>', str(posted['components'])))
+
+
 # --- The long run ---------------------------------------------------------------
 
 def leaderboard_picture(days, end, roster, streak=0):
@@ -103,18 +109,20 @@ class Showing(NamedTuple):
     draw: Callable      # () -> the Picture, or None while there is none to draw
 
 
-def live_scores(session, board, roster, last_board):
+def live_scores(session, board, roster, last_board, opted_out):
     """The Showing for the live scores channel, or None for leaving it as it is.
     Today's board (a boards.Board) from its first result on, and until then the
     picture of the last one posted: its message, or None for one that isn't
-    yesterday's."""
+    yesterday's. One with somebody on it who has opted out since won't do."""
     if board.day.games:
         drawing = drawn(board)
         faces = [roster.person(uid).face for uid in sorted(drawing.players)]
         key = hashlib.sha256('\n'.join([drawing.body, *faces]).encode()).hexdigest()[:16]
         return Showing(key, lambda: finished(LIVE_FILE, _board_alt(board), drawing, roster))
     picture = posted_picture(last_board) if last_board else None
-    return picture and Showing(last_board['id'], lambda: _copied(session, picture, LIVE_FILE))
+    if not picture or named(last_board).intersection(opted_out):
+        return None
+    return Showing(last_board['id'], lambda: _copied(session, picture, LIVE_FILE))
 
 
 def _copied(session, picture, file):
@@ -128,29 +136,38 @@ def _copied(session, picture, file):
 def keep_posted(session, cfg, field, showing):
     """Keep the one message of a picture channel up to date. It is edited in
     place, so it notifies nobody, follows its channel setting (field, a key of
-    store.KEPT_MESSAGES), and is taken down when that is cleared. Returns what
-    was done, for the log."""
-    gid, slot, channel = cfg['guild_id'], store.KEPT_MESSAGES[field], cfg[field]
+    store.KEPT_MESSAGES), and is taken down when that is cleared. Somebody who
+    opts out may be on the picture that is up, so that one is drawn again, or
+    taken down when there is nothing to put in its place. Returns what was
+    done, for the log."""
+    slot, channel = store.KEPT_MESSAGES[field], cfg[field]
     was = cfg[slot]
-    if was and was['channel'] != channel:
+
+    def take_down():
         session.delete(_message_url(was['channel'], was['message']))
-        store.swap_kept_message(gid, slot, was, None)
+        _record(cfg, slot, was, None)
+
+    if was and was['channel'] != channel:
+        take_down()
         was = None
     if not channel:
         return 'taken down'
-    if showing is None or (was and was['shows'] == showing.key):
+    stale = was and set(cfg['opted_out']).difference(was.get('without', ()))
+    if not stale and (showing is None or (was and was['shows'] == showing.key)):
         return 'unchanged'
-    picture = showing.draw()
+    picture = showing and showing.draw()
+    if picture is None and stale:
+        take_down()
+        return 'taken down'
     if picture is None:
         return 'nothing to show yet'
     sent = _edit(session, was, picture) if was else None
     did = 'updated' if sent else 'posted'
     if not sent:
         sent = post_silently(session, channel, picture)
-    now = {'channel': channel, 'message': sent['id'], 'shows': showing.key}
-    if store.swap_kept_message(gid, slot, was, now):
-        cfg[slot] = now     # settle goes by it, right after this
-    elif did == 'posted':
+    now = {'channel': channel, 'message': sent['id'], 'shows': showing.key,
+           'without': cfg['opted_out']}
+    if not _record(cfg, slot, was, now) and did == 'posted':
         session.delete(_message_url(channel, sent['id']))
         return 'left to the run that posted first'
     return did
@@ -191,11 +208,18 @@ def _move_down(session, cfg, slot):
     picture = posted_picture(message)
     sent = post_silently(session, was['channel'], _copied(session, picture, picture.file))
     now = {**was, 'message': sent['id']}
-    moved = store.swap_kept_message(cfg['guild_id'], slot, was, now)
+    moved = _record(cfg, slot, was, now)
     session.delete(_message_url(was['channel'], (was if moved else now)['message']))
-    if moved:
-        cfg[slot] = now
     return moved
+
+
+def _record(cfg, slot, was, now):
+    """store.swap_kept_message, with cfg kept in step: settle goes by it right after
+    keep_posted."""
+    swapped = store.swap_kept_message(cfg['guild_id'], slot, was, now)
+    if swapped:
+        cfg[slot] = now
+    return swapped
 
 
 def post_silently(session, channel_id, picture):

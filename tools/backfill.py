@@ -95,7 +95,8 @@ def backfill_days(session, cfg, tz, messages, start_dt, through_dt):
             pool = build_avatar_pool(session, day_msgs, cfg['guild_id'])
             results, puzzle_numbers, _ = parse_results(
                 day_msgs, day_dt, tz, cfg['hours_after_midnight'], cfg['time_window_hours'],
-                keys=store.counted_games(cfg), guild_id=cfg['guild_id'], avatar_hashes=pool,
+                keys=store.counted_games(cfg), opted_out=cfg['opted_out'],
+                guild_id=cfg['guild_id'], avatar_hashes=pool,
             )
             if any(results.values()):
                 games = build_games(puzzle_numbers, store.counted_games(cfg))

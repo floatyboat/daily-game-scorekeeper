@@ -1,0 +1,13 @@
+{
+  "type": 3,
+  "guild_id": "${TEST_GUILD_ID}",
+  "channel_id": "${TEST_CHANNEL_ID}",
+  "member": {
+    "user": {"id": "${TEST_USER_ID}"}
+  },
+  "message": {"id": "0", "flags": 32832},
+  "data": {
+    "component_type": 2,
+    "custom_id": "settings_ask_delete"
+  }
+}

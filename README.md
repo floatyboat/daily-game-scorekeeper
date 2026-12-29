@@ -26,6 +26,7 @@ By default, the app picks a rotation of games for the day for users to compete i
 | **`/play`** | A private list of games as buttons, linking straight to each puzzle, ordered by what the server is actually playing: every game the server has **On /play** *except* the ones already on the sticky, so the two don't repeat; **`/play all:true`** puts them all in one list. |
 | **`/stats`** | A private card of your own, everything you've done in the server: medals, records, how often you win each game, how you do against the players you meet most, and every streak, now and at its best. |
 | **`/leaderboard`** | A private copy of the leaderboard for whoever asks, whether or not the server keeps one in a channel. |
+| **`/settings`** | A private page of your own: whether the last call pings you, and a button that [deletes your data](#deleting-your-data). It links to the [privacy policy](PRIVACY.md) and the [terms](TERMS.md) too. |
 | **`/suggest`** | Anyone can propose a game the bot doesn't support yet. |
 | **`/setup`** | Where admins configure the server (needs **Manage Server**). |
 
@@ -243,20 +244,38 @@ one long form. Defaults in parentheses.
   at** (`13:00`; a day with nothing in by then gets none), a picture of the best result so
   far in each of the games **Top scores shows** (the day's scoring games, or every game),
   **Last call** (`3` hours before the day closes, `0` for none) and **Nudge after** (`2`
-  hours after a player's last result). The nudge ships off.
+  hours after a player's last result). The nudge ships off. The last call pings the players
+  whose streaks are about to end, except those who have switched that off for themselves in
+  `/settings`.
 
 ## Suggesting a game
 
 `/suggest` is open to everyone: a form taking a game name, an optional link, and a
 pasted result from a game the bot doesn't support yet. The bot forwards it — paste kept
 verbatim, mentions defused, link un-embedded — to the operator's dev channel, where it
-becomes a candidate for a new game. The suggestion is also kept, so if the game is added
-the operator can thank whoever suggested it, in the server they suggested it from.
+becomes a candidate for a new game. One from a server that's set up is also kept, so if the
+game is added the operator can thank whoever suggested it, in the server they suggested it
+from.
 
 Suggestions naming a game that is already supported are answered on the spot instead of
 forwarded, including the case worth acting on: *supported, but not counted in this
 server — an admin can count it again under Games in `/setup`*. If the operator hasn't
 configured a dev channel, the command still answers, saying it has nowhere to send them.
+
+## Deleting your data
+
+**Delete my data** in `/settings` takes a player off the record in that server, or in every
+server that has the bot, the ones they've left included. Whatever the bot shows from then on
+leaves them out, and the next hourly run erases what's stored: their results, their streaks,
+what they've suggested, and their place in what they share with everyone else.
+
+It also stops counting them, since the results they've posted are still in the channel and
+would be read straight back in. **Count me again**, on the same page, starts them from zero.
+Everyone else keeps the points they were given, and boards already posted stay as they are.
+
+A server that removes the bot has 30 days to add it back and pick up where it left off. Then
+everything about it is erased too. [`PRIVACY.md`](PRIVACY.md) says what is kept, why, and for
+how long.
 
 ## Wordle image results
 
@@ -314,7 +333,10 @@ In the [Developer Portal](https://discord.com/developers/applications):
   [Wordle image results](#wordle-image-results) to match a grid to someone who hasn't
   posted that day. Without it the bot goes by account names and avatars, and only by
   whoever has posted.
-- **General Information** page — copy the Application ID and Public Key.
+- **General Information** page — copy the Application ID and Public Key, and fill in the
+  **Terms of Service URL** and **Privacy Policy URL**. [`TERMS.md`](TERMS.md) and
+  [`PRIVACY.md`](PRIVACY.md) speak for this instance, so change them to speak for yours,
+  and point `POLICIES` in `src/settings_page.py` at your copies.
 
 Then write a `.env` in the repo root:
 
