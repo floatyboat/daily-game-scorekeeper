@@ -62,8 +62,8 @@ def _board_alt(board):
 
 
 def _said(board, game, results):
-    """'Wordle: Ana 2/6, Ben 4/6'."""
-    return f'{SPECS[game].title}: ' + ', '.join(
+    """'Wordle #1234: Ana 2/6, Ben 4/6'."""
+    return f'{SPECS[game].title} {board.day.puzzle(game)}: ' + ', '.join(
         f'{board.name(r.uid)} {printed(r)}' for r in sorted(results, key=lambda r: r.place))
 
 

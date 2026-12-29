@@ -2583,8 +2583,9 @@ def _format_game_players(game_scores, metric, total, names=None,
     return lines
 
 
-def _puzzle_label(puzzle, reference_date):
-    """Display label shown after a game's title, e.g. '#1234'.
+def puzzle_label(puzzle, reference_date):
+    """Display label shown after a game's title, e.g. '#1234', on the board in
+    words and on its picture (history.Day.puzzle) alike.
 
     Games with a real integer puzzle number show it directly. Date-keyed games
     (puzzle is a non-int, used only for pattern matching) have no puzzle number,
@@ -3002,7 +3003,7 @@ def _render_scoreboard(results, reference_date, puzzle_numbers, title,
 
     def game_text(game):
         titled = f"[{game.title}]({game.url})" if style.urls else game.title
-        label = f" {_puzzle_label(game.puzzle, reference_date)}" if style.puzzle_labels else ''
+        label = f" {puzzle_label(game.puzzle, reference_date)}" if style.puzzle_labels else ''
         score_text = f"**{titled} {game.emoji}{label}**"
         streak = game_streaks.get(game.key, 0)
         if shown_streak(streak):
