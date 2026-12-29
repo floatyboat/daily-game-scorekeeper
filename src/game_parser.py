@@ -2407,7 +2407,7 @@ PODIUM = 3
 _MARKDOWN_SPECIALS = re.compile(r'([*_~`|\\<>])')
 
 
-def _plain_name(name):
+def plain_name(name):
     """A display name safe to drop into the board's markdown.
 
     Escapes what would otherwise become formatting (or look like a mention),
@@ -2463,7 +2463,7 @@ def _format_game_players(game_scores, metric, total, names=None,
     def mention(uid, rank):
         name = (names or {}).get(uid)
         if mention_limit is not None and rank > mention_limit and name:
-            return _plain_name(name)
+            return plain_name(name)
         return f'<@{uid}>'
 
     # The "/N" every score with a maximum carries, and the one place the

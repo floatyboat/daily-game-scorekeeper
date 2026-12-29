@@ -633,17 +633,18 @@ class Picture(NamedTuple):
     image: bytes
 
 
-def send(session, method, url, payload, picture=None):
+def send(session, method, url, payload, picture=None, over=()):
     """One message to Discord, new (POST) or in place of what is there (PATCH);
-    returns the message. A picture goes on top, over the payload's components.
-    One Discord turns down raises an HTTPError with its reason, and without the
-    address, which for a reply to an interaction holds that one's token."""
+    returns the message. A picture goes on top, over the payload's components and
+    under the ones in `over`. One Discord turns down raises an HTTPError with its
+    reason, and without the address, which for a reply to an interaction holds
+    that one's token."""
     if picture is None:
         response = session.request(method, url, json=payload)
     else:
         shown = {'media': {'url': f'attachment://{picture.file}'}, 'description': picture.alt}
         payload = {**payload,
-                   'components': [{'type': 12, 'items': [shown]},   # media gallery
+                   'components': [*over, {'type': 12, 'items': [shown]},   # media gallery
                                   *payload.get('components', ())],
                    'attachments': [{'id': 0, 'filename': picture.file,
                                     'description': picture.alt}]}
@@ -666,18 +667,18 @@ class PostedPicture(NamedTuple):
 
 
 def posted_picture(msg):
-    """The PostedPicture a message of the bot's opens with, or None."""
-    top = next(iter(msg.get('components') or ()), {})
-    if top.get('type') != 12:
+    """The PostedPicture in a message of the bot's, or None."""
+    gallery = next((c for c in msg.get('components') or () if c.get('type') == 12), None)
+    if not gallery:
         return None
-    shown = top['items'][0]
+    shown = gallery['items'][0]
     url = shown['media']['url']
     return PostedPicture(urlsplit(url).path.rsplit('/', 1)[-1], shown.get('description') or '', url)
 
 
 def is_scoreboard_message(msg, bot_id=None):
-    """True for a posted daily board: a Components V2 message that opens with
-    the board's picture, or when it went out as text, with its heading.
+    """True for a posted daily board: a Components V2 message with the board's
+    picture in it, or when it went out in words, one that opens with its heading.
 
     bot_id narrows the match to this bot's own boards, the same way
     is_sticky_message does. The pin pruner needs that stricter test because it

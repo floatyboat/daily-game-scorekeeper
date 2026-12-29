@@ -12,12 +12,12 @@ import requests
 import store
 from boards import drawn, top_scores
 from draw import png
-from game_parser import MEDALS
-from history import SPECS, printed, short_date
+from game_parser import BOARD_HEADING_EMOJI, MEDALS, plain_name
+from history import SPECS, as_date, printed, short_date
 from leaderboard import leaderboard
 from scoreboard import (
     DISCORD_API_BASE, FLAG_IS_COMPONENTS_V2, FLAG_SUPPRESS_NOTIFICATIONS, SCOREBOARD_FILE, Picture,
-    posted_picture, send,
+    listing, posted_picture, send,
 )
 from stats import Window, place
 from stats_card import stats_card
@@ -25,6 +25,7 @@ from stats_card import stats_card
 LIVE_FILE, TOP_SCORES_FILE, LEADERBOARD_FILE, STATS_FILE = (
     'live-scores.png', 'top-scores.png', 'leaderboard.png', 'stats.png')
 MAX_ALT = 1024      # characters in a picture's description
+MAX_NAMED = 3       # people a headline names before it counts the rest
 
 
 def finished(file, alt, drawing, roster):
@@ -64,6 +65,30 @@ def _said(board, game, results):
     """'Wordle: Ana 2/6, Ben 4/6'."""
     return f'{SPECS[game].title}: ' + ', '.join(
         f'{board.name(r.uid)} {printed(r)}' for r in sorted(results, key=lambda r: r.place))
+
+
+def headline(board, runs, dethroned):
+    """Who won the day, to go over its board: 'Ana won Monday. 3 in a row!', or on the
+    day the crown changes hands, 'Ana won Monday, dethroning Ben!'. runs and dethroned
+    come from ServerDay.crown."""
+    day = f'{as_date(board.day.day):%A}'
+    winners = [uid for uid in board.players if uid in board.day.crowned]
+    if not (board.closed and winners):
+        return f"{BOARD_HEADING_EMOJI} {day}'s scores {'are in!' if board.closed else 'so far'}"
+    won = f'{MEDALS[0]} {_people(board, winners)} won {day}'
+    longest = max(runs.get(uid, 1) for uid in winners)
+    if longest > 1:
+        holders = [uid for uid in winners if runs.get(uid, 1) == longest]
+        whose = '' if holders == winners else f' for {_people(board, holders)}'
+        return f'{won}. {longest} in a row{whose}!'
+    return f'{won}, dethroning {_people(board, dethroned)}!' if dethroned else f'{won}!'
+
+
+def _people(board, uids):
+    """Their names as a phrase: 'Ana, Ben and Cleo', or 'Ana, Ben, Cleo and 4 others'."""
+    names = [plain_name(board.name(uid)) for uid in uids]
+    others = len(names) - MAX_NAMED
+    return listing(names if others < 2 else [*names[:MAX_NAMED], f'{others} others'])
 
 
 def names_line(board):

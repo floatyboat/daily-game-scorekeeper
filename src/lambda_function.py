@@ -18,7 +18,8 @@ from scoreboard import (
     MAX_BUTTONS_PER_ROW, MAX_ACTION_ROWS, CHANNEL_NEEDS,
 )
 import commentary
-from pictures import Showing, keep_posted, names_line, post_silently, scoreboard_picture
+from pictures import (Showing, headline, keep_posted, names_line, post_silently,
+                      scoreboard_picture)
 from server_day import read_day, server_leaderboard
 import store
 
@@ -38,20 +39,21 @@ def refused(error):
 
 
 def post_board(channel_id, covered, live=False):
-    """Post the board of a day (a ServerDay) and return the message: its picture
-    over a line naming everyone on it, since a picture pings nobody. A day with
-    nothing to draw goes out in words, and so does one whose picture can't be
-    drawn or is turned away, so a server gets its board either way. live says
-    the day is still open."""
-    def post(components, picture=None):
+    """Post the board of a day (a ServerDay) and return the message: who won over
+    its picture, and under it a line naming everyone on it, since a picture pings
+    nobody. A day with nothing to draw goes out in words, and so does one whose
+    picture can't be drawn or is turned away, so a server gets its board either
+    way. live says the day is still open."""
+    def post(components, picture=None, over=()):
         return send(_session, 'POST', f'{DISCORD_API_BASE}/channels/{channel_id}/messages',
                     {'components': components, 'flags': FLAG_IS_COMPONENTS_V2,
-                     'allowed_mentions': {'parse': ['users']}}, picture)
+                     'allowed_mentions': {'parse': ['users']}}, picture, over)
     try:
         board = covered.board(closed=not live)
         if board.day.games:
+            title = f'### {headline(board, *covered.crown)}'
             return post([{'type': 10, 'content': names_line(board)}],
-                        scoreboard_picture(board, covered.roster))
+                        scoreboard_picture(board, covered.roster), [{'type': 10, 'content': title}])
     except Exception as e:
         # A board that may have landed isn't posted again here: the next tick
         # looks for it first (scoreboard_posted_today).

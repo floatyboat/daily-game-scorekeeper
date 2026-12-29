@@ -112,6 +112,7 @@ GUILD#<guild_id>            AGG#CROWN          the crown as of the last day fold
                                                holders (map user_id -> boards in a row,
                                                empty when that day crowned nobody),
                                                finalized_through; the sticky's champion
+                                               and the run in the board's headline
 GUILD#<gid>#PLAYER#<uid>    AGG#SERVER         per-player overall streak (points scored in ANY
                                                game that day): current_streak, best_streak,
                                                last_played_day, total_plays
@@ -784,8 +785,8 @@ scores channels hear only replies.
   hours after it fired. Never written on a test run.
 - **Only the daily board is a scoreboard.** `is_scoreboard_message` picks out what the
   Yesterday link opens, the posted-today check looks for and the pins rotate over: a
-  Components V2 message that opens with a picture called `SCOREBOARD_FILE`, or, for a
-  board that went out in words, with its heading (`board_heading(BOARD_TITLE)`). Every
+  Components V2 message with a picture called `SCOREBOARD_FILE` in it, or, for a board
+  that went out in words, one that opens with its heading (`board_heading(BOARD_TITLE)`). Every
   other picture has a file name of its own (`pictures.py`) and the last call its own
   heading, so none of them can stand in for the board (a last call lands on the same
   calendar date as the next board wherever the day closes after midnight).
@@ -973,9 +974,18 @@ retroactively.
   (`ServerDay.board`, `boards.drawn`). Under the posted one goes a line of names
   (`pictures.names_line`), since a picture pings nobody: the podium behind its medals, then
   everyone else who played.
+- **Over the posted board is who won the day** (`pictures.headline`):
+  `👑 Ana won Monday. 3 in a row!`, or on the day the crown changes hands,
+  `👑 Ana won Monday, dethroning Ben!`. The run is the one the sticky's champion has, off
+  `AGG#CROWN` (`store.crown_runs`), and whoever lost the crown is read off the `DAY#` item
+  of the day before, so after a day that crowned nobody there is nobody to dethrone. A day
+  without a winner of its own (nobody scored, or `scoring` is `off`) says only that its
+  scores are in. People go by name here rather than by mention, or losing the crown would
+  ping somebody who didn't play.
 - **The board in words** (`ServerDay.text_board`, `format_scoreboard_components`) is what
   goes out for a day with nothing on it, and wherever the picture can't be drawn or
-  Discord turns it away, so a server gets its board either way. A post that may have landed
+  Discord turns it away, so a server gets its board either way. It has no headline: its
+  points start with who won. A post that may have landed
   (a timeout, a 5xx) isn't sent again in words: the next tick looks for it in the channel
   first. Its streaks are the server's alone, so a `🔥` there always means "this server" and
   never "you", because words have no room to say whose each number is:
