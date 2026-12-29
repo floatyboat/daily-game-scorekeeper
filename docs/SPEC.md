@@ -13,7 +13,7 @@ deployment serves any number of servers; all per-server configuration lives in t
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Three stages per tick, draw first: draws the rotation at each guild's day start, posts and pins yesterday's scoreboard at its post hour, and announces "Today's games" on either — so a later post hour gets it twice, and `rotation_announce` off gets it never; then, for guilds with it on, the hour's commentary (see Commentary); then the leaderboard channel's picture, once there is a new day for it (see The picture channels); the only writer of day and aggregate items, and one of the two writers of the commentary-state item |
 | `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next takes over | Stays connected to Discord around the clock, and has the sticky lambda go over a server whenever something is posted in one of its scores channels (see Listening) |
-| `daily-game-sticky` | `src/sticky_lambda.py` | The listener, one server at a time; EventBridge rule `daily-game-sticky`, `cron(0/5 * * * ? *)`, for every server while no listener is on watch | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), and keeps the live scores channel's picture on today so far, sticky or no sticky (see The picture channels) |
+| `daily-game-sticky` | `src/sticky_lambda.py` | The listener, one server at a time; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for every server while no listener is on watch | Maintains the one sticky ("Now Playing") at the bottom of its channel, reacts to each fresh result in any scores channel with how it went and where it placed (see Reactions), posts the commentary kinds that react to a result as it lands (see Commentary), and keeps the live scores channel's picture on today so far, sticky or no sticky (see The picture channels) |
 | `daily-game-play` | `src/interaction_lambda.py` | Discord Function URL | `/play`, `/stats`, `/leaderboard`, `/help`, `/setup`, `/suggest`, sticky Games/Scores buttons; live ephemeral views, plus the one-time welcome under a player's first one |
 
 Shared modules: `game_parser.py` (game specs, parsing, scoring, the board in words),
@@ -1247,11 +1247,11 @@ result by seconds, and a server where nothing happens costs next to nothing.
   for the answer. A server gets one pass at a time, ten seconds apart at least, and no more
   than three run at once, since the account runs ten lambdas at most, clicks included. A
   pass that fails gets another after a minute, then after two, four and so on.
-- **Nobody on watch.** The sticky lambda also has a schedule of its own, every five minutes.
-  While a listener is on watch (`store.someone_listening`), all that does is keep the
-  function warm. With the listener broken, switched off or cut off from Discord, it goes over
-  every server itself. A probe skips the settled ones: it reads one message per scores
-  channel, and stops there if that is still the one the last pass left.
+- **Nobody on watch.** The sticky lambda also has a schedule of its own, every minute. While a
+  listener is on watch (`store.someone_listening`), all that does is keep the function warm.
+  With the listener broken, switched off or cut off from Discord, it goes over every server
+  itself. A probe skips the settled ones: it reads one message per scores channel, and stops
+  there if that is still the one the last pass left.
 - **The connection** (`gateway.Line`). It asks for `GUILD_MESSAGES` alone, an intent that
   needs no switch turned on in the Developer Portal. Without `MESSAGE_CONTENT` the events say
   who posted where but not what, which is enough: the pass reads the channel for itself.

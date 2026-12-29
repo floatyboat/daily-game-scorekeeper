@@ -1,6 +1,5 @@
 import json
 import os
-import random
 import sys
 import time
 import traceback
@@ -389,8 +388,9 @@ def run_commentary(so_far, now_local, force):
 
 # One entry per guild whose last pass ended settled; run_guild's probe uses it
 # to skip the full pass while nothing has moved. Process-lifetime state: the
-# schedule keeps this container warm, so entries usually survive from one round
-# to the next and the common case collapses to one tiny fetch per scores channel.
+# every-minute schedule keeps this container warm, so entries usually survive
+# from one tick to the next and the common case collapses to one tiny fetch
+# per scores channel.
 _probe_state = {}   # guild_id -> {'fingerprint', 'newest', 'expires'}
 PROBE_MAX_AGE = 600
 PROBE_UNCHANGED = 'unchanged (probe)'
@@ -639,11 +639,11 @@ def lambda_handler(event, context):
         return {'statusCode': 200, 'body': json.dumps('a listener is on watch')}
 
     configs = [cfg for cfg in store.all_configs() if store.keeps_live(cfg)]
-    # A different starting guild each round: if a run ever runs out of time,
-    # the deferral below lands on different guilds each time instead of
+    # A different starting guild each minute: if a run ever runs out of time,
+    # the deferral below lands on different guilds each tick instead of
     # deterministically starving the tail of the partition order.
-    if configs:
-        offset = random.randrange(len(configs))
+    if len(configs) > 1:
+        offset = int(time.time() // 60) % len(configs)
         configs = configs[offset:] + configs[:offset]
 
     summary = {}
@@ -652,7 +652,7 @@ def lambda_handler(event, context):
         if context is not None \
                 and context.get_remaining_time_in_millis() < DEADLINE_MARGIN_MS:
             # Stop cleanly rather than letting Lambda kill the run mid-guild;
-            # the random start above spreads the deferral around.
+            # the start-offset rotation above spreads the deferral around.
             print(f'sticky: out of time, deferring {len(configs) - i} guild(s)')
             for later in configs[i:]:
                 summary[later['guild_id']] = 'deferred: out of time'

@@ -131,18 +131,18 @@ FUNCTIONS = [
         name='daily-game-sticky',
         handler='sticky_lambda.lambda_handler',
         runtime='python3.14',
-        # The listener waits a minute for a pass it started (listener_lambda), so
-        # this stays under that: a pass is over by the time it gives up on one.
-        # On the schedule, the handler checks its own deadline and defers
-        # leftover guilds, so a longer wall would just mean fewer deferrals.
+        # The handler checks its own deadline and defers leftover guilds, so a
+        # longer wall just means fewer deferrals; 55s keeps a full run under
+        # the every-minute schedule period so runs can never overlap, and a pass
+        # under the minute the listener waits for one.
         timeout=55,
         # As above: it decodes the same images, and draws the live scores.
         memory=512,
         env=COMMON_ENV + ('TEST_CHANNEL_ID',),
-        # Only does the rounds while no listener is on watch. Otherwise it is
-        # the keep-warm ping that spares the next message a cold start.
+        # The rounds it does while no listener is on watch. The rest of the time
+        # this is a keep-warm ping, which spares the next message a cold start.
         rule='daily-game-sticky',
-        schedule='cron(0/5 * * * ? *)',
+        schedule='cron(* * * * ? *)',
     ),
     Function(
         name='daily-game-listener',

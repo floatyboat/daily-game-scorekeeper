@@ -282,7 +282,7 @@ and `/setup`.
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Posts + pins yesterday's scoreboard, folds streaks, updates the leaderboard |
 | `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next | Stays connected to Discord, and starts the sticky lambda when somebody posts |
-| `daily-game-sticky` | `src/sticky_lambda.py` | The listener; EventBridge rule `daily-game-sticky`, `cron(0/5 * * * ? *)`, for when there is none | Keeps the "Now Playing" sticky at the channel bottom and the live scores up to date |
+| `daily-game-sticky` | `src/sticky_lambda.py` | The listener; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for when there is none | Keeps the "Now Playing" sticky at the channel bottom and the live scores up to date |
 | `daily-game-play` | `src/interaction_lambda.py` | Public Function URL | Slash commands and buttons |
 
 Plus one DynamoDB table (`daily-game-tracker`, provisioned 5/5), an IAM role and policy
