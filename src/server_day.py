@@ -58,6 +58,22 @@ class ServerDay:
                               self.cfg['minimum_players'])
 
     @cached_property
+    def crown(self):
+        """What the day did to the crown: ({uid: boards in a row} for whoever it went
+        to, [uid of whoever had it the day before and lost it]). Empty where the store
+        can't say, like the streaks."""
+        guild_id, before = self.cfg['guild_id'], store.prev_day_str(self.day)
+        crowned = self.history.crowned
+        try:
+            runs = store.crown_runs(store.get_crown(guild_id), self.day, crowned)
+            had_it = {uid for item in store.fetch_days(guild_id, before, before)
+                      for uid in store.day_crowned(item)}
+        except Exception as e:
+            print(f'store: crown read failed, going without it -- {type(e).__name__}: {e}')
+            return {}, []
+        return runs, sorted(had_it.difference(crowned, self.cfg['opted_out']))
+
+    @cached_property
     def points(self):
         """{game key: {uid: points}} on the server's scale."""
         return points_per_game(self.results, self.games, self.cfg['minimum_players'],

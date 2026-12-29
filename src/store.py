@@ -787,6 +787,13 @@ def day_crowned(day_item):
     return crowned(scored_totals(points, day_item.get('rotation')))
 
 
+def crown_runs(item, day, crowned_uids):
+    """{uid: boards in a row} for everyone `day` crowned, off the guild's crown
+    item (get_crown), whether or not the day has been folded into it yet."""
+    holders, folded = _crown_holders(item), (item or {}).get('finalized_through')
+    return holders if folded == day else advance_crown(holders, folded, day, crowned_uids)
+
+
 def replay_crown(days, through_day):
     """The crown as it stood once through_day was folded, replayed from
     decoded DAY# items oldest first; any after through_day are ignored. A day

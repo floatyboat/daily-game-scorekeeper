@@ -12,19 +12,20 @@ import requests
 import store
 from boards import drawn, top_scores
 from draw import png
-from game_parser import MEDALS, game_link_button
-from history import SPECS, printed, short_date
+from game_parser import BOARD_HEADING_EMOJI, MEDALS, game_link_button, plain_name
+from history import SPECS, as_date, printed, short_date
 from leaderboard import leaderboard
 from scoreboard import (
-    DISCORD_API_BASE, FLAG_IS_COMPONENTS_V2, FLAG_SUPPRESS_NOTIFICATIONS, MAX_PLAY_GAMES,
-    SCOREBOARD_FILE, Picture, button_rows, posted_picture, send,
+    DISCORD_API_BASE, FLAG_IS_COMPONENTS_V2, FLAG_SUPPRESS_NOTIFICATIONS, MAX_MESSAGE_LENGTH,
+    MAX_PLAY_GAMES, SCOREBOARD_FILE, Picture, button_rows, gallery, listing, posted_picture, send,
 )
-from stats import Window, place
+from stats import Window
 from stats_card import stats_card
 
 LIVE_FILE, TOP_SCORES_FILE, LEADERBOARD_FILE, STATS_FILE = (
     'live-scores.png', 'top-scores.png', 'leaderboard.png', 'stats.png')
 MAX_ALT = 1024      # characters in a picture's description
+MAX_NAMED = 3       # people a headline names before it counts the rest
 
 
 def finished(file, alt, drawing, roster):
@@ -66,20 +67,39 @@ def _said(board, game, results):
         f'{board.name(r.uid)} {printed(r)}' for r in sorted(results, key=lambda r: r.place))
 
 
+def headline(board, runs, dethroned):
+    """Who won the day, to go over its board and be what a phone shows of the pings
+    under it: 'Ana won Monday. 3 in a row!', or on the day the crown changes hands,
+    'Ana won Monday, dethroning Ben!'. runs and dethroned come from ServerDay.crown."""
+    day = f'{as_date(board.day.day):%A}'
+    winners = [uid for uid in board.players if uid in board.day.crowned]
+    if not (board.closed and winners):
+        return f"{BOARD_HEADING_EMOJI} {day}'s scores {'are in!' if board.closed else 'so far'}"
+    won = f'{MEDALS[0]} {_people(board, winners)} won {day}'
+    longest = max(runs.get(uid, 1) for uid in winners)
+    if longest > 1:
+        holders = [uid for uid in winners if runs.get(uid, 1) == longest]
+        whose = '' if holders == winners else f' for {_people(board, holders)}'
+        return f'{won}. {longest} in a row{whose}!'
+    return f'{won}, dethroning {_people(board, dethroned)}!' if dethroned else f'{won}!'
+
+
+def _people(board, uids):
+    """Their names as a phrase: 'Ana, Ben and Cleo', or 'Ana, Ben, Cleo and 4 others'."""
+    names = [plain_name(board.name(uid)) for uid in uids]
+    others = len(names) - MAX_NAMED
+    return listing(names if others < 2 else [*names[:MAX_NAMED], f'{others} others'])
+
+
 def names_line(board):
-    """A mention of everyone on the board, to go under its picture, which can't
-    ping anybody: the podium in its medals, then the rest."""
-    totals = board.day.totals
-    places = {uid: place(totals[uid], totals.values()) for uid in board.players if totals.get(uid)}
-    podium = [' '.join([medal, *(f'<@{uid}>' for uid, spot in places.items() if spot == n)])
-              for n, medal in enumerate(MEDALS, 1) if n in places.values()]
-    rest = [f'<@{uid}>' for uid in board.players if places.get(uid, len(MEDALS) + 1) > len(MEDALS)]
-    return '\n'.join(filter(None, ['  '.join(podium), ' '.join(rest)]))
+    """A mention of everyone on the board, in the order its picture has them, to go
+    under it, since a picture can't ping anybody."""
+    return ' '.join(f'<@{uid}>' for uid in board.players)
 
 
 def named(posted):
     """The ids of everyone a posted board's message mentions (names_line)."""
-    return set(re.findall(r'<@(\d+)>', str(posted['components'])))
+    return set(re.findall(r'<@(\d+)>', f"{posted['content']}{posted['components']}"))
 
 
 def play_buttons(board):
@@ -232,6 +252,35 @@ def _record(cfg, slot, was, now):
 def post_silently(session, channel_id, picture):
     return send(session, 'POST', f'{DISCORD_API_BASE}/channels/{channel_id}/messages',
                 {'flags': FLAG_IS_COMPONENTS_V2 | FLAG_SUPPRESS_NOTIFICATIONS}, picture)
+
+
+def post_pinging(session, channel_id, picture, title, names):
+    """Post a picture under a title and over a line of names, and ping everyone in
+    that line; returns the message.
+
+    Text can only go under a picture in a Components V2 message, and phones show a
+    ping from one of those without any of its text
+    (https://github.com/discord/discord-api-docs/issues/7854). So it goes out as an
+    ordinary message and is edited into a Components V2 one right away, which pings
+    nobody again. When the edit fails it stays as it went out: the same things, with
+    the picture last. More names than an ordinary message can hold are posted as
+    Components V2 to begin with, since a ping without text beats none."""
+    url = f'{DISCORD_API_BASE}/channels/{channel_id}/messages'
+    pings = {'allowed_mentions': {'parse': ['users']}}
+    laid_out = {'flags': FLAG_IS_COMPONENTS_V2, **pings, 'components': [
+        {'type': 10, 'content': f'### {title}'}, gallery(picture), {'type': 10, 'content': names}]}
+    text = f'{title}\n{names}'
+    if len(text) > MAX_MESSAGE_LENGTH:
+        return send(session, 'POST', url, laid_out, picture)
+    posted = send(session, 'POST', url, {'content': text, **pings}, picture)
+    try:
+        # The picture that is already there: by its id, and by the name gallery() asks for.
+        kept = [{'id': posted['attachments'][0]['id'], 'filename': picture.file}]
+        return send(session, 'PATCH', _message_url(channel_id, posted['id']),
+                    {**laid_out, 'content': None, 'attachments': kept})
+    except Exception as e:   # whatever it was, the post is out and mustn't go out again
+        print(f'{picture.file}: left with its picture last -- {type(e).__name__}: {e}')
+        return posted
 
 
 def _message_url(channel_id, message_id):
