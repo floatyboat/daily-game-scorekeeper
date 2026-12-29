@@ -101,10 +101,17 @@ class Function:
 # derived from the constant above; the rest are read from the local environment.
 COMMON_ENV = ('TABLE_NAME', 'DISCORD_BOT_TOKEN', 'DISCORD_BOT_ID', 'MINIMUM_STREAK')
 
+# The listener's pace (README, "Tuning the listener"). Meant to be changed on the
+# function itself, and declared so that --prune leaves them there.
+LISTENER_SETTINGS = (
+    'LISTENER_SLEEP_AFTER_HOURS', 'LISTENER_QUICK', 'LISTENER_SLOW', 'LISTENER_APART',
+    'LISTENER_LULL', 'LISTENER_PASSES', 'LISTENER_LOOK_EVERY', 'LISTENER_GLANCE_EVERY',
+    'LISTENER_RETRY', 'LISTENER_LONGEST_RETRY')
+
 # Declared, but the code carries a working default, so leaving one unset is a
 # choice rather than a gap -- absent values are set when available and not
 # reported when not.
-OPTIONAL_ENV = frozenset({'MINIMUM_STREAK'})
+OPTIONAL_ENV = frozenset({'MINIMUM_STREAK', *LISTENER_SETTINGS})
 
 FUNCTIONS = [
     Function(
@@ -158,7 +165,7 @@ FUNCTIONS = [
         # AWS counts 109MB of it in use, so whatever listener_lambda imports has to
         # stay light.
         memory=128,
-        env=('TABLE_NAME', 'DISCORD_BOT_TOKEN'),
+        env=('TABLE_NAME', 'DISCORD_BOT_TOKEN') + LISTENER_SETTINGS,
         rule='daily-game-listener',
         # Five past the hour and every ten minutes after, so that one doesn't
         # hand over to the next on the hour, when the daily lambda runs and

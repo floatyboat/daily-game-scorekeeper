@@ -43,25 +43,46 @@ from scoreboard import FLAG_SUPPRESS_EMBEDS
 DISCORD_BOT_TOKEN = os.getenv('DISCORD_BOT_TOKEN')
 STICKY_FUNCTION = 'daily-game-sticky'
 
+
+def setting(name, default, kind=int):
+    """A number that can be changed on the function itself, as an environment variable:
+    the next listener to start goes by it, and no deploy is needed."""
+    return kind(os.getenv(name) or default)
+
+
 # When a server's pass starts, in seconds: how long after somebody posts, which
 # gives Discord time to add the link preview the pass strips; how long after the
 # bot does; and how long after the pass before it, however busy the channel is.
-QUICK, SLOW, APART = 2, 60, 10
+QUICK = setting('LISTENER_QUICK', 2)
+SLOW = setting('LISTENER_SLOW', 60)
+APART = setting('LISTENER_APART', 10)
 
 # How long the talk below a picture has to have stopped before the picture goes back
 # to the bottom of its channel, so that it doesn't jump about in the middle of it.
-LULL = 15
+LULL = setting('LISTENER_LULL', 15)
 
 # How long after a pass that failed the server gets another, doubling each time
 # it fails again, up to an hour: the new hour starts one anyway.
-RETRY, LONGEST_RETRY = 60, 3600
+RETRY = setting('LISTENER_RETRY', 60)
+LONGEST_RETRY = setting('LISTENER_LONGEST_RETRY', 3600)
 
-PASSES = 3              # at once; the account runs ten lambdas at most, clicks included
-LOOK_EVERY = 30         # seconds between looks at the servers' settings
-WATCH_FOR = 90          # seconds on watch a look is good for: three of them
-GLANCE_EVERY = 3        # seconds between glances at who the newest listener is
-LAST_CALL = 60          # seconds kept back for the last passes, which take up to 55
-SLEEP_AFTER = 2 * 3600  # seconds without a result in any server before it sleeps
+# Passes at once. The account runs ten lambdas at most, clicks included.
+PASSES = setting('LISTENER_PASSES', 3)
+
+# Seconds between looks at the servers' settings, and between glances at who the
+# newest listener is.
+LOOK_EVERY = setting('LISTENER_LOOK_EVERY', 30)
+GLANCE_EVERY = setting('LISTENER_GLANCE_EVERY', 3)
+
+# How long nobody has to have posted a result, in any server, before it sleeps.
+SLEEP_AFTER = setting('LISTENER_SLEEP_AFTER_HOURS', 2, float) * 3600
+
+# Not settings, because a server could get two passes at once if these were off. A pass
+# takes up to 55 seconds, which is the sticky lambda's own time limit, and can start
+# right up to the next look. The watch has to outlast that one.
+LAST_CALL = 60                      # seconds kept back for the last passes
+WATCH_FOR = LOOK_EVERY + LAST_CALL  # seconds on watch a look is good for
+REST = 10                           # seconds the schedule gets to finish its last pass
 
 # The sticky lambda's own time limit is the timeout here. A call is never repeated:
 # one that went unanswered may still be running.
@@ -341,7 +362,7 @@ class Listener:
             if store.keep_watch(self.id, WATCH_FOR):
                 # Nobody was on watch, so the sticky lambda's schedule may be in the
                 # middle of a pass. It stops after that one.
-                self.rest_until = time.time() + APART
+                self.rest_until = time.time() + REST
             self.watch.look(store.all_configs())
         if time.time() < self.rest_until:
             return

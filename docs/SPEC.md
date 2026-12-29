@@ -162,7 +162,7 @@ its own right.
 Global config is env vars per lambda: `TABLE_NAME` and `DISCORD_BOT_TOKEN` on all four,
 `DISCORD_BOT_ID` and `MINIMUM_STREAK` on all but the listener, plus `TEST_CHANNEL_ID` on the
 daily and sticky lambdas and `DISCORD_PUBLIC_KEY` + `DEV_CHANNEL_ID` on the interaction
-lambda.
+lambda. The listener's pace is set by env vars of its own, all optional (see Listening).
 
 **Per-server config lives only in the table; there is no env fallback.** Each setting is
 declared once as a `ConfigField` in `store.CONFIG_FIELDS`, from which the default, the
@@ -1312,6 +1312,15 @@ nothing.
   after a sleep is seen within a minute, and so are the ones behind it until the next listener
   starts, ten minutes later at most. Only results keep it awake. If talk did, one busy chat
   would keep it up all day.
+- **Its settings.** The seconds in this section, the two hours and how many passes run at once
+  are defaults, each for an env var on the listener's function (`listener_lambda.setting`; the
+  README lists them under "Tuning the listener"). Changing one takes no deploy: the listener
+  on watch keeps to what it started with, and the next one goes by the new value. Three
+  aren't settings, because a server could get two passes at once if they were off: the minute
+  kept back for the last passes (`LAST_CALL`), the ten seconds a new watch begins with
+  (`REST`), and how long a watch is good for (`WATCH_FOR`). That one follows from how often
+  the listener looks, since a pass can start right up to the next look and then take all of
+  the sticky lambda's 55 seconds.
 - **What starts a pass** (`listener_lambda.Watch`).
   - A message or an edit in one of a server's scores channels, two seconds later, which gives
     Discord time to add the link preview the pass strips.
