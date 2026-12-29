@@ -1412,8 +1412,9 @@ read, landing in the logs as a `FAILED HTTPError: 403`.
 - Compute: Lambda's always-free 400,000 GB-seconds a month are nearly all the listener's. It
   never stops, so at 128 MB it takes 335,000 of them in a 31-day month, and about 5,000 more
   for the seconds two of them overlap at each hand-over. A guild costs about 1,000 for the
-  pass every hour gives it, and 2 or 3 each time somebody posts. Past the free tier, 10,000
-  GB-seconds are about $0.17.
+  pass every hour gives it, 2 or 3 each time somebody posts, and about 1 each time a picture
+  goes back to the bottom of its channel. Past the free tier, 10,000 GB-seconds are about
+  $0.17.
 - Capacity: 5/5 provisioned covers the daily write burst, the listener's reads, and
   interaction clicks, with burst credits absorbing spikes. The listener reads its own item
   every three seconds and the configs twice a minute, about 0.4 units a second. The one
