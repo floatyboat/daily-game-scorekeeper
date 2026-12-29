@@ -67,7 +67,7 @@ MEMBER_PAGE = 1000
 MAX_MEMBER_PAGES = 10    # 10k members; past that the rest go by their accounts
 
 # Read again after a while, so a new nickname or avatar is picked up, but not
-# on every run of a pass that comes round each minute.
+# on every pass, which in a busy channel come seconds apart.
 MEMBERS_TTL = 900     # seconds
 MEMBERS_RETRY = 60    # after a failed read, sooner than after a good one
 _members_cache = {}   # guild_id -> (expires, {uid: Person})

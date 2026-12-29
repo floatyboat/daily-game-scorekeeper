@@ -11,11 +11,12 @@ One table, generic PK/SK string keys, no GSIs. Item catalog (see SPEC.md):
     GUILD#<gid>#PLAYER#<uid>  AGG#SERVER        per-player overall streak (any game)
     GUILD#<gid>#PLAYER#<uid>  AGG#GAME#<key>    per-player-per-game streak + totals
     SUGGESTIONS               <gid>#<uid>#<name> a forwarded /suggest, kept to thank its sender
+    LISTENER                  LISTENER          which listener is on watch, and until when
 
-All configs share one partition (GUILDS) so the scheduled lambdas can load every
-guild with a single small Query each tick -- a Scan would read the whole table
-(every DAY/AGG item) once a minute, which the 5-RCU budget cannot absorb.
-Onboarding is automatic: /setup writes the item, the next tick picks it up.
+All configs share one partition (GUILDS) so the lambdas that go over every guild
+can load them with a single small Query -- a Scan would read the whole table
+(every DAY/AGG item) twice a minute, which the 5-RCU budget cannot absorb.
+Onboarding is automatic: /setup writes the item, the next look picks it up.
 
 This module also owns the per-server config *schema* (CONFIG_FIELDS below): one
 declaration per setting, from which the defaults, the stored-value coercion, the
@@ -93,9 +94,9 @@ CHANNEL_FIELDS = (BOARD_CHANNEL, STICKY_CHANNEL, EXTRA_INPUTS, LIVE_CHANNEL,
 # Where the message that holds each of those pictures is recorded.
 KEPT_MESSAGES = {LIVE_CHANNEL: 'live_message', LEADERBOARD_CHANNEL: 'leaderboard_message'}
 
-# The sticky's every-minute pass reads each scores channel, so every extra one
-# is another Discord read a minute, for as long as the server has it. Small
-# enough to keep a pass to a handful of reads.
+# Every pass over a server reads each of its scores channels, so an extra one is
+# another Discord read each time somebody posts in any of them. Small enough to
+# keep a pass to a handful of reads.
 MAX_EXTRA_INPUTS = 5
 
 
@@ -458,12 +459,12 @@ CONFIG_FIELDS = [
 
     # Set when the hourly membership check finds the bot is no longer in the
     # guild (lambda_function.reconcile_membership), cleared when it is back.
-    # Both scheduled lambdas skip a marked guild, so a server that kicked the
-    # bot stops costing a Discord call every tick. The guild's days, streaks and
-    # settings stay exactly as they were for a while (KEPT_ONCE_GONE there), so a
-    # re-add resumes rather than starts over, and are erased once it is up. An ISO
-    # timestamp, not a day like the markers above -- it records an observation
-    # about the bot, not a game day.
+    # A marked guild gets no board and no passes, so a server that kicked the
+    # bot stops costing Discord calls every hour. The guild's days, streaks and
+    # settings stay exactly as they were for a while (KEPT_ONCE_GONE in the daily
+    # lambda), so a re-add resumes rather than starts over, and are erased once it
+    # is up. An ISO timestamp, not a day like the markers above -- it records an
+    # observation about the bot, not a game day.
     ConfigField('missing_since'),
 
     # Set when the sticky's channel is told that the board channel refuses the
@@ -966,14 +967,33 @@ def get_config(guild_id):
 
 def all_configs():
     """Effective configs for every set-up guild -- one small Query. This is
-    the fan-out source for both scheduled lambdas.
+    the fan-out source for every lambda that goes over them all.
 
-    Read afresh on every tick, the sticky's every-minute one included: a pass
-    still holding the settings from before a /setup save would put the sticky
-    back in the channel the save just moved it out of, where nothing would ever
-    take it down again.
+    Never cached, and nor is get_config: a sticky pass still holding the
+    settings from before a /setup save would put the sticky back in the channel
+    the save just moved it out of, where nothing would ever take it down again.
     """
     return [effective_config(it) for it in config_items()]
+
+
+def keeps_live(cfg):
+    """Whether a server has anything for the sticky lambda to keep up to date:
+    the sticky, or a live scores channel, or the picture in one since cleared,
+    which still has to come down.
+
+    missing_since: the bot is not in that server any more (the daily lambda's
+    hourly reconcile decides this), so there is nothing there to post into.
+    """
+    return bool((cfg['sticky_enabled'] or cfg[LIVE_CHANNEL] or cfg['live_message'])
+                and cfg[BOARD_CHANNEL] and not cfg['missing_since'])
+
+
+def settings_text(cfg):
+    """A server's settings as one string, to tell whether they have changed. The
+    record of a picture's message isn't one: the pass that writes it is the one
+    that would be started again."""
+    return json.dumps({k: v for k, v in cfg.items() if k not in KEPT_MESSAGES.values()},
+                      sort_keys=True, default=str)
 
 
 def config_items():
@@ -1502,11 +1522,67 @@ def rebuild_aggregates(guild_id, through_day):
     }
 
 
+# --- The listener's watch -------------------------------------------------------
+# One item for the whole bot: the listener on watch (listener_lambda), whose
+# passes run, and the newest one to start, which it hands over to. `holds_until`
+# is a few looks ahead and keeps being pushed back, so a listener that dies, or
+# can't reach Discord, is off watch soon after whether it says so or not.
+
+LISTENER_KEY = {'PK': 'LISTENER', 'SK': 'LISTENER'}
+
+
+def get_watch():
+    """{newest, holder, holds_until, notes}, or {} before the first listener.
+    notes are what the last holder left the one that has it now. Read
+    consistently: a listener that has just put itself forward would take an old
+    `newest` for one newer than itself."""
+    return table().get_item(Key=LISTENER_KEY, ConsistentRead=True).get('Item') or {}
+
+
+def someone_listening():
+    """Whether a listener is on watch, so that messages start the passes."""
+    return get_watch().get('holds_until', 0) > time.time()
+
+
+def join_watch(listener):
+    """Put a listener forward as the newest, for the one on watch to see."""
+    table().update_item(Key=LISTENER_KEY, UpdateExpression='SET newest = :l',
+                        ExpressionAttributeValues={':l': listener})
+
+
+def keep_watch(listener, seconds):
+    """Take the watch, or stay on it, for this much longer. Returns whether nobody
+    had it until now, and raises if another listener does."""
+    now = int(time.time())
+    before = table().update_item(
+        Key=LISTENER_KEY,
+        UpdateExpression='SET holder = :l, holds_until = :until REMOVE notes',
+        ConditionExpression=('attribute_not_exists(holder) OR holder = :l '
+                             'OR holds_until <= :now'),
+        ExpressionAttributeValues={':l': listener, ':until': now + seconds, ':now': now},
+        ReturnValues='ALL_OLD')
+    return before.get('Attributes', {}).get('holds_until', 0) <= now
+
+
+def hand_over_watch(listener, to, notes):
+    """Make `to` the holder, with notes to go by. A no-op for a listener that
+    fell silent for so long that another has already taken over."""
+    try:
+        table().update_item(
+            Key=LISTENER_KEY,
+            UpdateExpression='SET holder = :to, notes = :n',
+            ConditionExpression='holder = :l',
+            ExpressionAttributeValues={':l': listener, ':to': to, ':n': notes})
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+
+
 # --- Commentary state -----------------------------------------------------------
 # One item per guild per day for the commentary (commentary.py), written by BOTH
-# passes that post it -- the daily lambda's hour and the sticky's minute -- so it
-# is updated, never overwritten: the announced ids are a string set the writers
-# ADD to (a union, so whoever writes second loses nothing).
+# passes that post it -- the daily lambda's and the sticky's -- so it is updated,
+# never overwritten: the announced ids are a string set the writers ADD to (a
+# union, so whoever writes second loses nothing).
 
 COMMENTARY_PREFIX = 'COMMENTARY#'
 

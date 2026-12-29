@@ -26,7 +26,9 @@ Backups are kept for 35 days, so what has been deleted is gone from those 35 day
 ## What it reads and doesn't keep
 
 - **Messages in the channels a server has picked for scores.** It looks through them for
-  puzzle results and keeps only the results. It doesn't read messages anywhere else.
+  puzzle results and keeps only the results. It doesn't read messages anywhere else. Discord
+  does tell it when somebody posts in another channel it can see, and who, but without the
+  text unless they mention the bot. It takes no notice of those, and keeps nothing of them.
 - **The names and profile pictures of a server's members.** They go on the pictures it posts,
   and tell it whose grid is whose in a picture from the Wordle app.
 

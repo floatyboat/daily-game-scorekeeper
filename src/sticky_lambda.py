@@ -48,7 +48,7 @@ def build_sticky_components(yesterday_url=None, game_buttons=()):
     its own, as the follow-up under their first live view, so the sticky spends
     its width on the games instead of a door nobody needs twice. Neither custom
     ID is routed any more: the sticky reposts whenever its buttons change, so
-    a client holds a stale row for a minute at most.
+    a stale row is soon gone.
     """
     buttons = [
         {'type': 2, 'style': 1, 'label': 'Games', 'custom_id': GAMES_BUTTON_CUSTOM_ID},
@@ -125,10 +125,11 @@ def strip_previews(posts, games, keep_first):
                if post.game in games and post.msg['id'] != kept.get(post.game))
 
 
-# Reactions only go on results this fresh. Longer than PROBE_MAX_AGE on
-# purpose: a reaction that failed is retried by the full pass the probe lets
-# through once it expires, while the result is still new. It also bounds what
-# switching reactions on can touch, so the day's backlog is never swept.
+# Reactions only go on results this fresh, which bounds what switching them on
+# can touch, so the day's backlog is never swept. Long enough that one that
+# failed is tried again while the result is still new: by the pass that follows
+# the sticky's own repost, or while no listener is on watch, by the one the probe
+# lets through once it expires (PROBE_MAX_AGE).
 REACTION_WINDOW = timedelta(minutes=20)
 # Discord rate limits reactions tightly per channel, and the session sleeps
 # out a 429 inside the pass, so one pass sends at most this many; the rest wait.
@@ -457,7 +458,7 @@ def run_sticky(so_far, by_channel, board, now_local, force):
 
     # Commentary at the sticky cadence: the kinds that answer a result as it
     # lands (a first result, a lead change, a clean sweep) post from here,
-    # within a minute of the message that caused them. Its own try/except: a
+    # within seconds of the message that caused them. Its own try/except: a
     # commentary failure must never cost the channel its sticky.
     notes = []
     if cfg['commentary_enabled'] and commentary.enabled_triggers(cfg, commentary.STICKY):
@@ -513,10 +514,11 @@ def run_live_scores(so_far, board, force):
     return 'live scores: posted'
 
 
-def run_guild(cfg, force=False):
+def run_guild(cfg, force=False, changed=False):
     """One guild's pass: read today so far across its scores channels, once, for
     whichever it has of the sticky, with all that rides on its pass, and the
-    live scores channel.
+    live scores channel. changed says something is known to have changed there,
+    so there is no need to probe for it.
 
     Runs around the clock. The day it tracks is whichever one reference_date
     says is open, so the sticky rolls over at the guild's DAY START -- back to
@@ -542,13 +544,11 @@ def run_guild(cfg, force=False):
     # nobody has posted in for days would look new to it every minute.
     # Bounded by PROBE_MAX_AGE so what a head probe can't see (an edit or
     # deletion of an older message, a changed avatar) still heals within
-    # minutes rather than waiting on the next new message. The record of a
-    # picture's message isn't a setting: the pass that writes it has settled.
+    # minutes rather than waiting on the next new message.
     gid = cfg['guild_id']
     today_day = store.day_str(today)
-    settings = {k: v for k, v in cfg.items() if k not in store.KEPT_MESSAGES.values()}
-    fingerprint = f"{today_day} {json.dumps(settings, sort_keys=True, default=str)}"
-    state = None if force else _probe_state.get(gid)
+    fingerprint = f'{today_day} {store.settings_text(cfg)}'
+    state = None if force or changed else _probe_state.get(gid)
     if state and state['fingerprint'] == fingerprint \
             and state['expires'] > time.monotonic() \
             and state['newest'] == newest_ids(fetch_day(
@@ -563,19 +563,19 @@ def run_guild(cfg, force=False):
     so_far = read_day(_session, cfg, today, merged(by_channel))
     board = yesterdays_board(cfg, by_channel, today_day, force)
 
-    action = 'no sticky'
+    action, failed = 'no sticky', False
     if has_sticky:
         action, said = run_sticky(so_far, by_channel, board, now_local, force)
         notes = said + notes
     if cfg[store.LIVE_CHANNEL] or cfg['live_message']:
         # Its own try/except: it must never cost the channel its sticky, nor
-        # keep the pass from settling. One that failed is tried again when the
-        # next result comes in, or the probe expires.
+        # keep the pass from settling.
         try:
             notes.append(run_live_scores(so_far, board, force))
         except Exception as e:
             traceback.print_exc()
             notes.append(f'live scores FAILED {type(e).__name__}: {e}')
+            failed = True
     if not force and action in ('unchanged', 'no sticky'):
         # 'unchanged' guarantees the sticky's channel ends on the single,
         # settled sticky.
@@ -583,44 +583,90 @@ def run_guild(cfg, force=False):
                              'newest': newest_ids(by_channel),
                              'expires': time.monotonic() + PROBE_MAX_AGE}
     note = f' ({", ".join(notes)})' if notes else ''
+    if failed:
+        # The rest of the pass is done. Raising has the listener start another.
+        raise RuntimeError(f'{action}{note}')
     return f'{action}{note}'
 
 
-def lambda_handler(event, context):
-    """Frequent tick: settle the sticky and update the live scores for every
-    guild with either.
+def log_pass(guild_id, result, started):
+    """One log line for a pass that did work, with what it cost: an invocation's
+    return value is never logged, so without this the channel is the only record
+    of what a pass did. The probe short-circuit is left out, or it would be
+    nearly every line; a guild missing from a round's log held settled."""
+    if result != PROBE_UNCHANGED:
+        print(f'guild {guild_id}: {result} ({time.monotonic() - started:.1f}s)')
 
-    The guild list comes from the table each invocation, so onboarding a
-    server (/setup) needs no deploy or schedule change. Test events operate on
-    the test channel with a default config so local runs never touch real user
-    messages: {'test': true} plus optional 'channel_id' (the board channel, and
-    so the sticky's) and any config-field overrides (e.g. 'daily_enabled':
-    false to preview the linkless sticky, or 'live_channel_id' for the live
-    scores).
+
+def test_config(event):
+    """What a test event runs on: the test channel, or the event's channel_id,
+    under a default config with any fields in the event on top.
+
+    The channel is in a real server all the same, whose streaks a pass reads by
+    guild_id. If that server is set up, the day goes by its clock as well, and
+    whoever has opted out there isn't counted: by the default clock, UTC, an
+    American evening's results are for a day already over.
+    """
+    channel = (event.get('channel_id') or event.get(store.BOARD_CHANNEL)
+               or os.getenv('TEST_CHANNEL_ID'))
+    guild_id = channel and safe_guild_id(_session, channel)
+    cfg = store.default_config(guild_id)
+    try:
+        home = guild_id and store.get_config(guild_id)
+    except Exception as e:
+        print(f'store: config read failed, going by UTC -- {type(e).__name__}: {e}')
+        home = None
+    if home:
+        cfg.update({name: home[name] for name in ('timezone', 'hours_after_midnight', 'opted_out')})
+    cfg.update({k: v for k, v in event.items() if k in store.CONFIG_DEFAULTS})
+    cfg[store.BOARD_CHANNEL] = channel
+    return cfg
+
+
+def lambda_handler(event, context):
+    """Settle the sticky and update the live scores: for one guild, when the
+    listener (listener_lambda) has heard something there, or for every guild
+    with either, on the schedule.
+
+    {'guild_id': ...} is the listener's call. A pass that fails is the
+    listener's to run again, so it raises.
+
+    The schedule does the rounds only while no listener is on watch, and stops
+    where it is once one comes on, or a guild could get two passes at once. The
+    rest of the time it keeps this function warm for the next message. The guild
+    list comes from the table each round, so onboarding a server (/setup) needs no
+    deploy or schedule change.
+
+    Test events operate on the test channel with a default config so local runs
+    never touch real user messages: {'test': true} plus optional 'channel_id'
+    (the board channel, and so the sticky's) and any config-field overrides
+    (e.g. 'daily_enabled': false to preview the linkless sticky, or
+    'live_channel_id' for the live scores).
     """
     event = event if isinstance(event, dict) else {}
 
     if 'test' in event:
-        cfg = store.default_config()
-        cfg.update({k: v for k, v in event.items() if k in store.CONFIG_DEFAULTS})
-        board = store.BOARD_CHANNEL
-        cfg[board] = event.get('channel_id') or cfg[board] or os.getenv('TEST_CHANNEL_ID')
-        if not cfg[board]:
+        cfg = test_config(event)
+        if not cfg[store.BOARD_CHANNEL]:
             return {'statusCode': 400,
                     'body': json.dumps('test mode needs channel_id in the event '
                                        'or TEST_CHANNEL_ID in the env')}
-        # A default config has no guild_id; resolve it from the test channel so
-        # run_guild reads it off cfg exactly as it does for a stored config.
-        cfg['guild_id'] = safe_guild_id(_session, cfg[board])
         result = run_guild(cfg, force=True)
         return {'statusCode': 200, 'body': json.dumps(f'Sticky (test): {result}')}
 
-    # missing_since: the bot is not in that guild any more (the daily lambda's
-    # hourly reconcile decides this), so there is nothing here to post into.
-    # live_message: a live scores channel since cleared still has its picture up.
-    configs = [cfg for cfg in store.all_configs()
-               if (cfg['sticky_enabled'] or cfg[store.LIVE_CHANNEL] or cfg['live_message'])
-               and cfg[store.BOARD_CHANNEL] and not cfg['missing_since']]
+    if event.get('guild_id'):
+        cfg = store.get_config(event['guild_id'])
+        if not (cfg and store.keeps_live(cfg)):
+            return {'statusCode': 200, 'body': json.dumps('nothing to keep live there')}
+        started = time.monotonic()
+        result = run_guild(cfg, changed=True)
+        log_pass(cfg['guild_id'], result, started)
+        return {'statusCode': 200, 'body': json.dumps(result)}
+
+    if store.someone_listening():
+        return {'statusCode': 200, 'body': json.dumps('a listener is on watch')}
+
+    configs = [cfg for cfg in store.all_configs() if store.keeps_live(cfg)]
     # A different starting guild each minute: if a run ever runs out of time,
     # the deferral below lands on different guilds each tick instead of
     # deterministically starving the tail of the partition order.
@@ -631,13 +677,20 @@ def lambda_handler(event, context):
     summary = {}
     for i, cfg in enumerate(configs):
         gid = cfg['guild_id']
+        reason = None
         if context is not None \
                 and context.get_remaining_time_in_millis() < DEADLINE_MARGIN_MS:
             # Stop cleanly rather than letting Lambda kill the run mid-guild;
             # the start-offset rotation above spreads the deferral around.
-            print(f'sticky: out of time, deferring {len(configs) - i} guild(s)')
+            reason = 'out of time'
+        elif i and store.someone_listening():
+            # It goes over every guild itself, once this has had time to finish
+            # the one before.
+            reason = 'a listener came on watch'
+        if reason:
+            print(f'sticky: {reason}, deferring {len(configs) - i} guild(s)')
             for later in configs[i:]:
-                summary[later['guild_id']] = 'deferred: out of time'
+                summary[later['guild_id']] = f'deferred: {reason}'
             break
         started = time.monotonic()
         try:
@@ -645,13 +698,7 @@ def lambda_handler(event, context):
         except Exception as e:
             traceback.print_exc()
             summary[gid] = f'FAILED {type(e).__name__}: {e}'
-        # One log line per pass that did work, with what it cost: a scheduled
-        # invocation's return value is never logged, so without this the
-        # channel is the only record of what a tick did. The probe
-        # short-circuit is the steady state and is left out, or it would be
-        # nearly every line; a guild missing from a tick's log held settled.
-        if summary[gid] != PROBE_UNCHANGED:
-            print(f'guild {gid}: {summary[gid]} ({time.monotonic() - started:.1f}s)')
+        log_pass(gid, summary[gid], started)
 
     if not summary:
         summary = 'no guilds with a sticky or live scores to run'

@@ -6,13 +6,14 @@
 # so this file is the local/dev superset rather than a deploy input. If you add a
 # dependency here, update the matching workflows by hand:
 #
-#     daily-game-score   deploy.yml              everything under "ships to Lambda"
-#     daily-game-sticky  deploy-sticky.yml       but boto3, which the runtime has,
-#     daily-game-play    deploy-interaction.yml  and PyNaCl, which only this one needs
+#     daily-game-score     deploy.yml              everything under "ships to Lambda" but
+#     daily-game-sticky    deploy-sticky.yml       boto3 (the runtime has it), websockets
+#     daily-game-play      deploy-interaction.yml  and, for all but this one, PyNaCl
+#     daily-game-listener  deploy-listener.yml     requests, python-dateutil, websockets
 #
-# Each workflow imports its handler and draws a page from the finished zip before
-# it uploads, so a missing dependency fails the build instead of the next cold
-# start.
+# Each workflow imports its handler from the finished zip before it uploads, and
+# draws a page if it is one that draws, so a missing dependency fails the build
+# instead of the next cold start.
 
 # --- imported by src/ (ships to Lambda) ---
 
@@ -33,7 +34,10 @@ requests
 # interaction_lambda.py - Discord request signature verification
 PyNaCl
 
-# store.py, interaction_lambda.py - DynamoDB access
+# gateway.py - the listener's connection to Discord
+websockets
+
+# store.py, interaction_lambda.py, listener_lambda.py - DynamoDB, and starting lambdas
 boto3
 
 # game_parser.py - ISO timestamp parsing. Bundled explicitly by every workflow;
@@ -44,4 +48,4 @@ python-dateutil
 
 # tools/backfill.py, tools/register_commands.py - loads .env via `dotenv run`
 # (deploy-interaction.yml also runs register_commands, installing what it needs)
-python-dotenv
+python-dotenv[cli]

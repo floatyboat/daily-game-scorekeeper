@@ -18,12 +18,12 @@ Cadences:
           scheduled kinds -- nudge, last call, top scores -- and the tie
           line, which is a nudge in spirit ("beat this and 1st is yours") and
           so waits for the hour rather than answering the result that made it.
-  STICKY  the sticky pass, every minute (sticky_lambda.run_guild): the kinds
-          that answer a result the moment it lands -- a first result, a lead
-          change, a clean sweep, a streak milestone. They post within a minute
-          of the message that caused them, and the sticky reposts beneath them
-          in the same pass. How a single result went is not commentary at all:
-          the same pass reacts to the result itself
+  STICKY  the sticky pass, which each message starts (sticky_lambda.run_guild):
+          the kinds that answer a result the moment it lands -- a first
+          result, a lead change, a clean sweep, a streak milestone. They post
+          within seconds of the message that caused them, and the sticky
+          reposts beneath them in the same pass. How a single result went is
+          not commentary at all: the same pass reacts to the result itself
           (sticky_lambda.react_to_results).
 
 Kinds:
@@ -317,7 +317,7 @@ class Trigger:
         label     what the menu on /setup's Commentary form shows (<= 100 chars)
         describe  the menu's description line
         kind      BODY, BOARD or FLAVOR (see the module docstring)
-        cadence   HOURLY (the daily lambda's tick) or STICKY (every minute)
+        cadence   HOURLY (the daily lambda's tick) or STICKY (as messages come)
         detect    callable(tick) -> [event]; pure, may read tick.state
         render    callable(events, tick) -> Rendered
         sample    callable(tick) -> [event]; fabricated, for the preview

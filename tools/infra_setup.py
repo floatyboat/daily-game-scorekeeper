@@ -8,7 +8,7 @@ functions need; AWS credentials come from the usual boto3 chain:
     dotenv run -- python3 tools/infra_setup.py --prune  # also remove what isn't declared
 
 `FUNCTIONS` and the constants above it are the definition of the stack: table,
-one IAM role per lambda, the three functions, their log retention, the three
+one IAM role per lambda, the four functions, their log retention, the four
 EventBridge schedules, and the interaction lambda's Function URL. Every step
 reads the live state first and writes only the difference, so a run against a
 healthy install prints all-ok and touches nothing, and a run against an empty
@@ -26,10 +26,11 @@ clobbers a live install is worse than one that reports:
 `--plan` exits non-zero when it finds drift, so it doubles as a check.
 
 What this script cannot do, printed as a checklist at the end: push the
-function code (the three GitHub Actions workflows own that), point Discord's
+function code (the four GitHub Actions workflows own that), point Discord's
 Interactions Endpoint at the Function URL, and register the slash commands.
 Anything the running identity lacks permission for is printed as a command to
-re-run with an admin identity.
+re-run with an admin identity. When that includes a new function's role, run this
+again afterwards: the function can't be created before it.
 
 Data is not infrastructure: this script never writes table items. The table
 carries point-in-time recovery for that, and `tools/backfill.py` rebuilds
@@ -55,7 +56,7 @@ LOG_RETENTION_DAYS = 30
 BASIC_EXECUTION = 'arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
 
 # Provisioned rather than on-demand: 5/5 sits inside the account's always-free
-# tier and covers the daily write burst, the per-minute sticky reads, and
+# tier and covers the daily write burst, the listener's looks and glances, and
 # interaction clicks (docs/SPEC.md, "Capacity and cost").
 TABLE_THROUGHPUT = {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5}
 
@@ -91,7 +92,7 @@ class Function:
     rule: str = ''
     schedule: str = ''
     function_url: bool = False
-    self_invoke: bool = False
+    invokes: str = ''           # the one function its role may invoke
 
 
 # Global identity only. Per-server settings live in the table's GUILDS
@@ -109,7 +110,7 @@ FUNCTIONS = [
     Function(
         name='daily-game-score',
         handler='lambda_function.lambda_handler',
-        # 3.13 while the other two are 3.14: deploy.yml builds this zip in the
+        # 3.13 while the others are 3.14: deploy.yml builds this zip in the
         # matching SAM container, so the runtime and the build image move together.
         runtime='python3.13',
         # The hourly tick loops every guild and re-parses each one's history.
@@ -133,13 +134,35 @@ FUNCTIONS = [
         runtime='python3.14',
         # The handler checks its own deadline and defers leftover guilds, so a
         # longer wall just means fewer deferrals; 55s keeps a full run under
-        # the every-minute schedule period so runs can never overlap.
+        # the every-minute schedule period so runs can never overlap, and a pass
+        # under the minute the listener waits for one.
         timeout=55,
         # As above: it decodes the same images, and draws the live scores.
         memory=512,
         env=COMMON_ENV + ('TEST_CHANNEL_ID',),
+        # The rounds it does while no listener is on watch. The rest of the time
+        # this is a keep-warm ping, which spares the next message a cold start.
         rule='daily-game-sticky',
         schedule='cron(* * * * ? *)',
+    ),
+    Function(
+        name='daily-game-listener',
+        handler='listener_lambda.lambda_handler',
+        runtime='python3.14',
+        # The most a lambda gets. One listener runs until the next takes over, so
+        # with a new one every ten minutes, a late start has a few to spare.
+        timeout=900,
+        # There is always one running, so this is what the bot costs: at 128MB,
+        # 335,000 of the 400,000 GB-seconds a month that are free. At 256MB it
+        # would pass them on its own. It holds about 65MB.
+        memory=128,
+        env=('TABLE_NAME', 'DISCORD_BOT_TOKEN'),
+        rule='daily-game-listener',
+        # Five past the hour and every ten minutes after, so that one doesn't
+        # hand over to the next on the hour, when the daily lambda runs and
+        # every server gets a pass.
+        schedule='cron(5/10 * * * ? *)',
+        invokes='daily-game-sticky',
     ),
     Function(
         name='daily-game-play',
@@ -163,7 +186,8 @@ FUNCTIONS = [
         rule='daily-game-play',
         schedule='rate(5 minutes)',
         function_url=True,
-        self_invoke=True,
+        # Itself: the second half of a deferred reply (interaction_lambda.defer).
+        invokes='daily-game-play',
     ),
 ]
 
@@ -176,7 +200,7 @@ def env_value(key):
     return os.environ.get(key) or None
 
 
-def policy_document(table_arn, self_invoke_arn=None):
+def policy_document(table_arn, invoke_arn=None):
     statements = [{
         'Effect': 'Allow',
         'Action': [
@@ -187,13 +211,13 @@ def policy_document(table_arn, self_invoke_arn=None):
         ],
         'Resource': table_arn,
     }]
-    if self_invoke_arn:
-        # Scoped to the one function: this is a function invoking itself
-        # (interaction_lambda.defer), not a general grant to invoke anything.
+    if invoke_arn:
+        # Scoped to the one function (Function.invokes), not a general grant to
+        # invoke anything.
         statements.append({
             'Effect': 'Allow',
             'Action': ['lambda:InvokeFunction'],
-            'Resource': self_invoke_arn,
+            'Resource': invoke_arn,
         })
     return json.dumps({'Version': '2012-10-17', 'Statement': statements})
 
@@ -233,6 +257,10 @@ def swallow(action, *codes):
     except ClientError as e:
         if e.response['Error']['Code'] not in codes:
             raise
+
+
+class Waiting(Exception):
+    """A step that can't be taken until an admin has taken one before it."""
 
 
 class Converge:
@@ -278,6 +306,9 @@ class Converge:
             return None
         try:
             result = action()
+        except Waiting as e:
+            print(f'    waits   {message} -- {e}')
+            return None
         except ClientError as e:
             if e.response['Error']['Code'] not in DENIED:
                 raise
@@ -409,9 +440,9 @@ def ensure_role(cv, iam, fn, existing_role_arn, table_arn, account):
               f'aws iam attach-role-policy --role-name {role_name} '
               f'--policy-arn {BASIC_EXECUTION}')
 
-    self_invoke_arn = (f'arn:aws:lambda:{REGION}:{account}:function:{fn.name}'
-                       if fn.self_invoke else None)
-    document = policy_document(table_arn, self_invoke_arn)
+    invoke_arn = (f'arn:aws:lambda:{REGION}:{account}:function:{fn.invokes}'
+                  if fn.invokes else None)
+    document = policy_document(table_arn, invoke_arn)
     live = cv.read(lambda: json.dumps(iam.get_role_policy(
         RoleName=role_name, PolicyName=POLICY_NAME)['PolicyDocument'],
         sort_keys=True, separators=(',', ':')), denied=UNREADABLE)
@@ -419,7 +450,7 @@ def ensure_role(cv, iam, fn, existing_role_arn, table_arn, account):
     if live == wanted:
         cv.ok(f'{POLICY_NAME} up to date')
     else:
-        suffix = ' (+ self-invoke)' if self_invoke_arn else ''
+        suffix = f' (+ invoke {fn.invokes})' if invoke_arn else ''
         # Re-putting an identical policy is a no-op, so the unreadable case
         # applies the same write rather than guessing the grant is missing.
         verb = ('re-put (cannot read it from here)' if live is UNREADABLE
@@ -438,6 +469,7 @@ def create_function_with_retry(lam, fn, role_arn, env):
 
     A role created seconds ago is not yet assumable by Lambda, which surfaces
     as InvalidParameterValueException rather than anything retryable-looking.
+    So does one that isn't there at all because only an admin can create it.
     """
     for attempt in range(10):
         try:
@@ -455,17 +487,17 @@ def create_function_with_retry(lam, fn, role_arn, env):
         except ClientError as e:
             error = e.response['Error']
             if error['Code'] == 'ResourceConflictException':
-                return None             # created by a previous partial run
-            retryable = (error['Code'] == 'InvalidParameterValueException'
-                         and 'assumed by Lambda' in error.get('Message', ''))
-            if retryable and attempt < 9:
-                time.sleep(3)
-                continue
-            raise
+                return {}               # created by a previous partial run
+            if (error['Code'] != 'InvalidParameterValueException'
+                    or 'assumed by Lambda' not in error.get('Message', '')):
+                raise
+            time.sleep(3)
+    raise Waiting('its role is not there yet')
 
 
 def ensure_function(cv, lam, fn, cfg, role_arn):
-    """Create the function, or converge its configuration and env."""
+    """Create the function, or converge its configuration and env. Returns
+    whether the steps after it can go ahead."""
     env, unavailable = {}, []
     for key in fn.env:
         value = env_value(key)
@@ -476,13 +508,24 @@ def ensure_function(cv, lam, fn, cfg, role_arn):
             env[key] = value
 
     if cfg is None:
-        cv.do(f'create {fn.name} ({fn.runtime}, {fn.timeout}s, {fn.memory}MB, '
-              f'placeholder code)',
-              lambda: create_function_with_retry(lam, fn, role_arn, env),
-              f'aws lambda create-function --function-name {fn.name} '
-              f'--runtime {fn.runtime} --handler {fn.handler} --role {role_arn} '
-              f'--timeout {fn.timeout} --memory-size {fn.memory} '
-              f'--zip-file fileb://placeholder.zip --region {REGION}')
+        # The command is for an admin's shell, which has no bootstrap_zip: it makes a
+        # placeholder of its own, and gives a role created a line before it time to
+        # become assumable. The env is left out, as it holds the bot's token: the
+        # next run of this script sets it.
+        module = fn.handler.split('.')[0]
+        created = cv.do(
+            f'create {fn.name} ({fn.runtime}, {fn.timeout}s, {fn.memory}MB, '
+            f'placeholder code)',
+            lambda: create_function_with_retry(lam, fn, role_arn, env),
+            f'echo > {module}.py && python3 -m zipfile -c placeholder.zip {module}.py '
+            f'&& sleep 15 && aws lambda create-function --function-name {fn.name} '
+            f'--runtime {fn.runtime} --handler {fn.handler} --role {role_arn} '
+            f'--timeout {fn.timeout} --memory-size {fn.memory} '
+            f'--zip-file fileb://placeholder.zip --region {REGION}')
+        if cv.apply and created is None:
+            cv.manual.append(f'run this script again after the admin commands, '
+                             f'to finish {fn.name}')
+            return False
         if unavailable:
             # A function created without these starts up and then fails on the
             # first real request, so it belongs in the checklist, not just here.
@@ -491,7 +534,7 @@ def ensure_function(cv, lam, fn, cfg, role_arn):
                              f'(missing from the local environment)')
         cv.manual.append(f'push real code to {fn.name}: '
                          f'gh workflow run {workflow_for(fn.name)}')
-        return
+        return True
 
     settings = {}
     if cfg['Runtime'] != fn.runtime:
@@ -545,6 +588,7 @@ def ensure_function(cv, lam, fn, cfg, role_arn):
             update_function_config(cv, lam, fn.name, f'detach layers {names}', Layers=[])
         else:
             cv.skip(f'undeclared layers: {names} -- detach with --prune')
+    return True
 
 
 def ensure_log_group(cv, logs, fn):
@@ -677,6 +721,7 @@ def has_statement(cv, lam, name, source_arn=None, action=None):
 def workflow_for(name):
     return {'daily-game-score': 'deploy.yml',
             'daily-game-sticky': 'deploy-sticky.yml',
+            'daily-game-listener': 'deploy-listener.yml',
             'daily-game-play': 'deploy-interaction.yml'}[name]
 
 
@@ -726,7 +771,8 @@ def main():
         cfg = cv.read(lambda: lam.get_function_configuration(FunctionName=fn.name))
         role_arn = ensure_role(cv, iam, fn, cfg['Role'] if cfg else None,
                                table_arn, account)
-        ensure_function(cv, lam, fn, cfg, role_arn)
+        if not ensure_function(cv, lam, fn, cfg, role_arn):
+            continue
         ensure_log_group(cv, logs, fn)
         if fn.rule:
             ensure_schedule(cv, events, lam, fn, account)

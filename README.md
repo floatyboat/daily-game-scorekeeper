@@ -18,11 +18,11 @@ By default, the app picks a rotation of games for the day for users to compete i
 | Surface | What it is |
 |---|---|
 | **Daily scoreboard** | A picture, posted and pinned to the board channel once a day at the server's chosen hour: a row for each game and a column for each player, with gold, silver and bronze in every game, the day's points, the server's streaks and each player's own. A line under it pings everyone who's on it. With only one game played, every result in it is drawn instead. |
-| **Live scores** | The same picture for today so far, in one message that's updated within a minute of each result. Off until an admin picks a channel for it. |
+| **Live scores** | The same picture for today so far, in one message that's updated within seconds of each result. Off until an admin picks a channel for it. |
 | **Leaderboard** | One picture with the last 30 days beside all time: standings, champions, rivals, closest finishes, records and streaks, updated with each day's board. Off until an admin picks a channel for it. |
 | **Today's games** | Posted at the server's day start while rotation is on (the default): the rotating subset of games that scores today, as play links. Lands right under the board when the board posts at that same hour. Servers that would rather not have a second daily message can switch just this post off. |
 | **Now Playing sticky** | One message kept at the bottom of its channel (the board channel, unless it has one of its own): how much the server has played today, the 🏆 champion (whoever took the 👑 on the last board, with how many in a row), today's games as play buttons, the server streak in its heading, and **Games**, **Scores** and **Yesterday** underneath. |
-| **Reactions** | Within a minute of a result being posted, in any of the server's scores channels, the bot reacts to it with how it went (💯 aced, 😎 great, 🙂 good, 😬 rough, 💩 poop) and where it placed in that game at that moment (🥇 🥈 🥉, 👍 below third, nothing for the first to post). Great, good and rough are set per game; switch reactions off for one game on its **Settings** under Games in `/setup`, or for every game under Basics. |
+| **Reactions** | Within seconds of a result being posted, in any of the server's scores channels, the bot reacts to it with how it went (💯 aced, 😎 great, 🙂 good, 😬 rough, 💩 poop) and where it placed in that game at that moment (🥇 🥈 🥉, 👍 below third, nothing for the first to post). Great, good and rough are set per game; switch reactions off for one game on its **Settings** under Games in `/setup`, or for every game under Basics. |
 | **`/play`** | A private list of games as buttons, linking straight to each puzzle, ordered by what the server is actually playing: every game the server has **On /play** *except* the ones already on the sticky, so the two don't repeat; **`/play all:true`** puts them all in one list. |
 | **`/stats`** | A private card of your own, everything you've done in the server: medals, records, how often you win each game, how you do against the players you meet most, and every streak, now and at its best. |
 | **`/leaderboard`** | A private copy of the leaderboard for whoever asks, whether or not the server keeps one in a channel. |
@@ -300,12 +300,16 @@ and `/setup`.
 | Function | Module | Trigger | Role |
 |---|---|---|---|
 | `daily-game-score` | `src/lambda_function.py` | EventBridge rule `time`, `cron(0 * * * ? *)` | Posts + pins yesterday's scoreboard, folds streaks, updates the leaderboard |
-| `daily-game-sticky` | `src/sticky_lambda.py` | EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)` | Keeps the "Now Playing" sticky at the channel bottom and the live scores up to date |
+| `daily-game-listener` | `src/listener_lambda.py` | EventBridge rule `daily-game-listener`, `cron(5/10 * * * ? *)`, each run lasting until the next | Stays connected to Discord, and starts the sticky lambda when somebody posts |
+| `daily-game-sticky` | `src/sticky_lambda.py` | The listener; EventBridge rule `daily-game-sticky`, `cron(* * * * ? *)`, for when there is none | Keeps the "Now Playing" sticky at the channel bottom and the live scores up to date |
 | `daily-game-play` | `src/interaction_lambda.py` | Public Function URL | Slash commands and buttons |
 
 Plus one DynamoDB table (`daily-game-tracker`, provisioned 5/5), an IAM role and policy
 per function, 30-day log retention, and the interaction lambda's Function URL. All in
-`us-east-1`, all inside the AWS always-free tier. Full design: [`docs/SPEC.md`](docs/SPEC.md).
+`us-east-1`, all inside the AWS always-free tier. Most of that goes to the listener, which
+never stops: 335,000 of the 400,000 free GB-seconds a month, so a second bot in the same
+account, or dozens of busy servers, would start to cost. Full design:
+[`docs/SPEC.md`](docs/SPEC.md).
 
 The daily rule is **hourly**, not daily — the handler decides who is due on each tick, so
 each server draws today's games when its own day start comes around and posts its board
@@ -379,6 +383,7 @@ anything to work. The workflows in `.github/workflows/` own that:
 | Workflow | Function |
 |---|---|
 | `deploy.yml` | `daily-game-score` |
+| `deploy-listener.yml` | `daily-game-listener` |
 | `deploy-sticky.yml` | `daily-game-sticky` |
 | `deploy-interaction.yml` | `daily-game-play` |
 
@@ -390,7 +395,8 @@ Dependencies are bundled, never inherited: every workflow installs `requests`, `
 `python-dateutil`, `resvg-py` and `fonttools` into the zip (plus `PyNaCl` for the
 interaction lambda) in a Lambda-matched SAM container, then imports the handler and draws a
 page from the finished zip before uploading, so a missing dependency fails the build
-instead of the next cold start.
+instead of the next cold start. The listener draws nothing and needs only `requests`,
+`python-dateutil` and `websockets`.
 
 ## 4. Wire up Discord
 
@@ -413,11 +419,14 @@ instead of the next cold start.
 dotenv run -- python3 src/lambda_function.py       # test-mode scoreboard
 dotenv run -- python3 src/lambda_function.py tests/events/daily/leaderboard_test.json
 dotenv run -- python3 src/interaction_lambda.py    # replay an interaction fixture
+dotenv run -- python3 src/listener_lambda.py       # keep the test channel live, until Ctrl-C
 dotenv run -- python3 tools/infra_setup.py --plan  # should report no drift
 ```
 
 A local run of `lambda_function.py` is always test mode: it posts to `TEST_CHANNEL_ID`,
-never pins, and never advances the "already posted today" marker. `interaction_lambda.py`
+never pins, and never advances the "already posted today" marker. One of
+`listener_lambda.py` listens for real, but only goes over the test channel: post a result
+there, and the sticky and the reactions follow within seconds. `interaction_lambda.py`
 replays `tests/events/interaction/interaction_sticky_scores.json` by default; pass
 another fixture path as an argument. In the server, `/setup` should show the
 configuration you just wrote.
