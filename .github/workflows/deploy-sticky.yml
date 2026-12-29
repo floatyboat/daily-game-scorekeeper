@@ -12,6 +12,7 @@ on:
       - '!src/lambda_function.py'
       - '!src/interaction_lambda.py'
       - '!src/setup_panel.py'
+      - '!src/settings_page.py'
       - '.github/workflows/deploy-sticky.yml'
 
 jobs:

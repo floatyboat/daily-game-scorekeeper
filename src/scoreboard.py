@@ -372,14 +372,14 @@ class Streak(NamedTuple):
 
 
 def gather_players_streaks(guild_id, ref_date, results, games, load, minimum_players=1,
-                           closed=False):
+                           closed=False, opted_out=()):
     """{(uid, game key, or None for their streak of days with anything scored):
     Streak} for ref_date's board, holding only those long enough to show, and
     {} when the store can't serve them.
 
     On a day still open that is what it has extended so far. A closed one ended
     the others, so its board has those too, and whoever ended theirs by not
-    playing at all.
+    playing at all -- unless they are in opted_out, and so not the board's to show.
 
     Both sides of the daily finalize read the same, as in gather_streaks. load
     is the pass's player_aggs_loader.
@@ -390,7 +390,7 @@ def gather_players_streaks(guild_id, ref_date, results, games, load, minimum_pla
         scored = set().union(*scorers.values())
         players = {uid for scores in results.values() for uid in scores}
         if closed:
-            players |= _sat_out(guild_id, day, players)
+            players |= _sat_out(guild_id, day, players.union(opted_out))
         streaks = {}
         for uid in players:
             for sk, item in load(uid).items():
@@ -597,13 +597,14 @@ class Parse(NamedTuple):
 
 
 def parse_results(messages, ref_date, tz, hours_after_midnight, time_window_hours,
-                  *, keys, guild_id=None, avatar_hashes=None):
+                  *, keys, opted_out, guild_id=None, avatar_hashes=None):
     """The Parse of one day's results out of `messages`.
 
     keys are the guild's counted games (store.counted_games), tried against
     each message in the guild's own play order (by_participation). A player's
     earliest result in a game is the one that counts, and so the last of
-    theirs in it among the posts.
+    theirs in it among the posts. opted_out are the players who asked not to be
+    counted there, whose results are left where they are.
     """
     puzzle_numbers = compute_puzzle_numbers(ref_date)
     games = by_participation(guild_id, ref_date, build_games(puzzle_numbers, keys))
@@ -614,6 +615,8 @@ def parse_results(messages, ref_date, tz, hours_after_midnight, time_window_hour
             uid = (entry.uid
                    or msg.get('interaction_metadata', {}).get('user', {}).get('id')
                    or msg['author']['id'])
+            if uid in opted_out:
+                continue
             results[entry.game][uid] = entry.score
             puzzle_numbers.update(entry.metadata)
             posts.append(Posted(msg, entry.game, uid, entry.score, entry.share))

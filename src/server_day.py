@@ -92,7 +92,7 @@ class ServerDay:
                       or cfg['rotation_off_mode'] == 'shown')}
         streaks = gather_players_streaks(
             cfg['guild_id'], self.date, self.results, self.games, self.player_aggs,
-            cfg['minimum_players'], closed) if players_streaks else {}
+            cfg['minimum_players'], closed, cfg['opted_out']) if players_streaks else {}
         return Board(replace(self.history, games=shown), self.roster.name, self.streaks or {},
                      streaks, closed)
 
@@ -116,7 +116,7 @@ def read_day(session, cfg, date, messages):
     guild_id, tz = cfg['guild_id'], ZoneInfo(cfg['timezone'])
     parse = parse_results(messages, date, tz, cfg['hours_after_midnight'],
                           cfg['time_window_hours'], keys=store.counted_games(cfg),
-                          guild_id=guild_id,
+                          opted_out=cfg['opted_out'], guild_id=guild_id,
                           avatar_hashes=build_avatar_pool(session, messages, guild_id))
     return ServerDay(cfg, date, messages, parse, Roster(session, guild_id, messages),
                      player_aggs_loader(guild_id))
@@ -124,23 +124,26 @@ def read_day(session, cfg, date, messages):
 
 # --- The days before it ---------------------------------------------------------
 # Kept for the life of the process: a closed day no longer changes, so they are
-# read again only once there is another, or the server counts other games.
-_archives = {}   # guild_id -> ((the day it runs through, its games), [history.Day])
+# read again only once there is another, or the server counts other games or people.
+_archives = {}   # guild_id -> (what archived_days read them for, [history.Day])
 
 
 def archived_days(cfg):
     """Every day a server has on record, through its last_finalized_day, as
     history.Days, oldest first. A game it no longer counts is left out of them,
-    as if nobody had played it."""
-    guild_id, through, counted = (
-        cfg['guild_id'], cfg['last_finalized_day'], store.counted_games(cfg))
+    as if nobody had played it, and so is anyone who has opted out, whether or
+    not their results have been erased yet."""
+    guild_id, through = cfg['guild_id'], cfg['last_finalized_day']
     if not through:
         return []
-    if _archives.get(guild_id, (None,))[0] != (through, counted):
-        days = [build_day({**item, 'games': {game: item['games'][game] for game in counted
-                                             if game in item['games']}})
-                for item in store.fetch_days(guild_id, '0000-00-00', through)]
-        _archives[guild_id] = (through, counted), days
+    counted, opted_out = store.counted_games(cfg), cfg['opted_out']
+    key = through, counted, opted_out
+    if _archives.get(guild_id, (None,))[0] != key:
+        days = []
+        for item in store.fetch_days(guild_id, '0000-00-00', through):
+            games = {game: item['games'][game] for game in counted if game in item['games']}
+            days.append(build_day(store.without_players({**item, 'games': games}, opted_out)))
+        _archives[guild_id] = key, days
     return _archives[guild_id][1]
 
 
